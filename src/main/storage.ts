@@ -100,7 +100,11 @@ function validatePayloadInternal(p: Payload, allowDraft: boolean) {
       !["keyboard", "clipboard"].includes(p.inputMethod))
   )
     throw new Error("Phương thức nhập không hợp lệ.");
-  const needsTarget = (TARGET_ACTIONS as readonly string[]).includes(p.action);
+  if (p.targetSource !== undefined && (p.targetSource !== "recovery_runtime" || p.action !== "CLICK_TARGET" ||
+      p.target || p.variableId || p.text || p.files)) {
+    throw new Error("Recovery target is only valid on a click without a stored target or variable.");
+  }
+  const needsTarget = p.targetSource === undefined && (TARGET_ACTIONS as readonly string[]).includes(p.action);
   if (
     needsTarget &&
     !allowDraft &&

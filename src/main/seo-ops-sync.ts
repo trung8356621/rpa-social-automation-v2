@@ -923,8 +923,14 @@ export function createSeoOpsSyncService(options: {
       throw new Error("Claim the Recovery Handler request before opening a draft.");
     }
     const id = `recovery-${request.request_uuid}`;
-    return store.flows().find((flow) => flow.id === id)
-      ?? store.newFlow(`Recovery Handler · ${request.error_tag.name}`, 1, { id, resultType: "status" });
+    const existing = store.flows().find((flow) => flow.id === id);
+    const flow = existing ?? store.newFlow(`dismiss_modal · ${request.error_tag.name}`, 1, { id, resultType: "status" });
+    if (flow.steps.length === 0) {
+      store.setSetting("currentFlow", flow.id);
+      store.saveStep("Dismiss modal at the selected target", { action: "CLICK_TARGET", targetSource: "recovery_runtime" });
+      return store.flows().find((row) => row.id === flow.id) ?? flow;
+    }
+    return flow;
   }
 
   async function createScriptFromRequest(requestId: string): Promise<Flow> {

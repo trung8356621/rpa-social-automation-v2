@@ -26,6 +26,7 @@ export type ScriptVideoDemo = {
 };
 
 export type ScriptReleaseManifest = {
+  runtime_contract?: "recovery_handler_v1";
   script_id: string;
   action_tag_key?: string;
   result_type?: "status" | "collection";
@@ -155,7 +156,7 @@ function mapStepPayloads(
       ...(p.quickTagRows !== undefined ? { quickTagRows: p.quickTagRows } : {}),
       ...(p.text !== undefined ? { text: p.text } : {}),
       ...(p.files !== undefined ? { files: p.files } : {}),
-      ...(target ? { target } : {}),
+      ...(p.targetSource === 'recovery_runtime' ? { targetSource: p.targetSource, target: 'click_coordinates' } : target ? { target } : {}),
     });
   }
   return { stepPayloads, missing, invalid };
@@ -307,7 +308,14 @@ export function assembleBody(
     ? { values: { ...input.flow.defaultPattern.values } }
     : undefined;
   const resultType = input.flow.resultType ?? "status";
+  const recoverySteps = stepPayloads.filter((step) => step.targetSource === "recovery_runtime");
+  if (recoverySteps.length && (stepPayloads.length !== 1 || recoverySteps[0].action !== "CLICK_TARGET" ||
+      recoverySteps[0].target !== "click_coordinates" || variables.length || input.assets?.length ||
+      input.flow.actionTagKey || input.flow.scriptRequestId || resultType !== "status")) {
+    throw new Error("SCRIPT_EXPORT: Recovery Handler requires one runtime Click, with no variables, assets or Action Tag.");
+  }
   const manifest: ScriptReleaseManifest = {
+    ...(recoverySteps.length ? { runtime_contract: "recovery_handler_v1" } : {}),
     script_id: input.flow.id,
     ...(input.flow.actionTagKey ? { action_tag_key: input.flow.actionTagKey } : {}),
     result_type: resultType,

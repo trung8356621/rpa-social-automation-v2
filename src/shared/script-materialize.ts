@@ -258,6 +258,13 @@ function buildStepPayload(
     variableId = v.id;
   }
 
+  if (s.targetSource !== undefined) {
+    if (s.targetSource !== "recovery_runtime" || action !== "CLICK_TARGET" || s.target !== "click_coordinates" || variableId) {
+      return { ok: false, reason: "invalid_payload" };
+    }
+    return { ok: true, payload: { action, targetSource: "recovery_runtime" } };
+  }
+
   const targetRaw =
     s.target && typeof s.target === "object"
       ? (s.target as Record<string, unknown>)

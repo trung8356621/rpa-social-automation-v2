@@ -41,6 +41,20 @@ const caseId = "11111111-1111-1111-1111-111111111111";
 const runId = "22222222-2222-2222-2222-222222222222";
 
 describe("script-release", () => {
+  it("exports only a single Recovery runtime click as a compatible Handler", () => {
+    const payload = { action: "CLICK_TARGET", targetSource: "recovery_runtime" } as const;
+    validatePayload(payload);
+    const input = {
+      flow: { ...flow, id: "dismiss-modal", variables: [] },
+      steps: [{ ...steps[0], payload }],
+      version: "1",
+    };
+    const body = buildScriptPublishBody(input);
+    assert.equal(body.manifest.runtime_contract, "recovery_handler_v1");
+    assert.equal(body.manifest.steps[0].targetSource, "recovery_runtime");
+    assert.equal(body.manifest.steps[0].target, "click_coordinates");
+    assert.throws(() => buildScriptPublishBody({ ...input, flow: { ...input.flow, variables: flow.variables } }), /Recovery Handler/);
+  });
   it("builds SEO-OPS script publish body from scenario", () => {
     const attachment = attachVideoDemo({
       scriptId: flow.id,
