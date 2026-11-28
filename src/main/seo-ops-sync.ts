@@ -1655,10 +1655,7 @@ export function createSeoOpsSyncService(options: {
     const plan: SyncPlan = { push_to_remote: [], pull_to_local: [], skip: [], conflicts: [] };
     for (const row of publishable) {
       const server = remoteById.get(row.script_id);
-      // A manual retry can finalize a Recovery release saved before the media policy changed.
-      const retryRecovery = Boolean(options?.flowId) &&
-        row.publish_body?.manifest.runtime_contract === "recovery_handler_v1";
-      if (!retryRecovery && server && server.content_digest.toLowerCase() === row.content_digest.toLowerCase()) {
+      if (server && server.content_digest.toLowerCase() === row.content_digest.toLowerCase()) {
         plan.skip.push({ script_id: row.script_id, reason: "same_digest" });
       } else {
         plan.push_to_remote.push(toPlanRow(row));
@@ -1979,6 +1976,41 @@ export function createSeoOpsSyncService(options: {
       }
 
       const client = syncClient();
+      if (local.publish_body.manifest.runtime_contract === "recovery_handler_v1") {
+        // A Handler Request draft is published as revision 1. Unified Sync allocates a new
+        // revision and can change manifest serialization, so use exact-version publication.
+        const original = await localRow(flow, "1");
+        const body = original.publish_body;
+        if (original.incomplete || !body) throw new Error("Recovery Handler revision 1 export is incomplete.");
+
+        const pulled = await client.pull(body.package_key, body.version);
+        if (pulled.ok) {
+          const release = pulled.release;
+          if (!release || release.package_key !== body.package_key || String(release.version) !== body.version ||
+              release.content_digest !== original.content_digest ||
+              (release.manifest as Record<string, unknown> | undefined)?.runtime_contract !== "recovery_handler_v1") {
+            throw new Error("Recovery Handler revision 1 does not match the stored package and digests.");
+          }
+        } else if (!pulled.errors?.includes("script_not_found") || stored.version) {
+          throw new Error(`Recovery Handler revision 1 lookup failed: ${(pulled.errors ?? []).join(", ")}`);
+        }
+
+        const published = await client.publish(body);
+        const release = (published as { release?: Record<string, unknown> }).release;
+        if (published.httpStatus >= 300 || release?.package_key !== body.package_key ||
+            String(release?.version) !== body.version || release?.content_digest !== original.content_digest ||
+            release?.status !== "published") {
+          throw new Error(`Recovery Handler revision 1 publish response: ${JSON.stringify(published)}`);
+        }
+        const unchanged = pulled.ok && pulled.release?.status === "published";
+        return {
+          plan: { push_to_remote: [], pull_to_local: [], skip: [], conflicts: [] },
+          results: [{ script_id: flow.id, action: unchanged ? "unchanged" : "push", ok: true, message: "Recovery Handler revision 1 published" }],
+          rows: await refreshStatusRows({ force: true }).catch(() => []),
+          summary: { published: unchanged ? 0 : 1, downloaded: 0, unchanged: unchanged ? 1 : 0, blocked: 0, failed: 0, reports_downloaded: 0 },
+        };
+      }
+
       const manifestForSync = { ...(local.publish_body.manifest as unknown as Record<string, unknown>) };
       // Omit video_demo unless locally attached so Backend preserves existing Demo association.
       if (!manifestForSync.video_demo) delete manifestForSync.video_demo;
