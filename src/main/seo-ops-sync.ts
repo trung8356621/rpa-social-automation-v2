@@ -1655,7 +1655,10 @@ export function createSeoOpsSyncService(options: {
     const plan: SyncPlan = { push_to_remote: [], pull_to_local: [], skip: [], conflicts: [] };
     for (const row of publishable) {
       const server = remoteById.get(row.script_id);
-      if (server && server.content_digest.toLowerCase() === row.content_digest.toLowerCase()) {
+      // A manual retry can finalize a Recovery release saved before the media policy changed.
+      const retryRecovery = Boolean(options?.flowId) &&
+        row.publish_body?.manifest.runtime_contract === "recovery_handler_v1";
+      if (!retryRecovery && server && server.content_digest.toLowerCase() === row.content_digest.toLowerCase()) {
         plan.skip.push({ script_id: row.script_id, reason: "same_digest" });
       } else {
         plan.push_to_remote.push(toPlanRow(row));
