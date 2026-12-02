@@ -203,6 +203,14 @@ export class CdpDebuggerSession {
     this.networkTenants.clear();
   }
 
+  /** True when an alive lease for this consumer is held (e.g. screencast during Test Lab). */
+  hasConsumer(consumer: CdpConsumerId): boolean {
+    for (const lease of this.leases.values()) {
+      if (lease.alive && !lease.released && lease.consumer === consumer) return true;
+    }
+    return false;
+  }
+
   acquire(consumer: CdpConsumerId): Promise<CdpLease> {
     return this.enqueue(async () => {
       const gen = this.generation;

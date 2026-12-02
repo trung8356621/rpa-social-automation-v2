@@ -125,6 +125,14 @@ export class BrowserCore {
   get isScanHoldVisible() {
     return this.scanHoldVisible;
   }
+  /**
+   * Optional guard around PNG capture (e.g. pause Test Lab screencast) so match
+   * frames stay color-consistent with authoring templates.
+   */
+  private captureGuard: (() => Promise<() => Promise<void>>) | null = null;
+  setCaptureGuard(guard: (() => Promise<() => Promise<void>>) | null) {
+    this.captureGuard = guard;
+  }
   constructor(
     readonly window: BrowserWindow,
     readonly evidenceDir: string,
@@ -389,6 +397,7 @@ export class BrowserCore {
       this.view.setVisible(true);
     }
     let raw: Buffer;
+    const resumeCaptureGuard = this.captureGuard ? await this.captureGuard() : null;
     try {
       raw = await captureScreenshotBufferViaCdp({
         cdp: this.cdpSession,
@@ -398,6 +407,9 @@ export class BrowserCore {
         },
       });
     } finally {
+      if (resumeCaptureGuard) {
+        try { await resumeCaptureGuard(); } catch { /* ignore */ }
+      }
       if (wasHidden) {
         this.view.setVisible(false);
       }

@@ -114,6 +114,10 @@ import { resolveUrlFromActionTag } from "../shared/action-tag-url.js";
 import { isSameStartPage, parseHttpStartUrl, START_URL_REQUIRED } from "../shared/start-url.js";
 import { createHash } from "node:crypto";
 import { parseQaProfileArg, resolveCreatorDataDirName } from "../shared/creator-data-path.js";
+import {
+  assertViewportSpaceRoi,
+  isCropLocalZeroOriginAntiPattern,
+} from "../shared/roi-viewport-contract.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const project = path.resolve(root, "..");
@@ -124,6 +128,13 @@ const creatorWorkspaceRestoreCheck = process.argv.includes("--creator-workspace-
 const engagementOcrReplay = process.argv.includes("--engagement-ocr-replay");
 const qaIsolated = process.argv.includes("--qa-isolated");
 const e20Harness = process.argv.some((a) => a === "--e20-position-qa" || a === "--e20-test-lab-gate" || a === "--e20-creator-publish-qa" || a.startsWith("--e20-"));
+const e23Harness = process.argv.some(
+  (a) =>
+    a === "--e23-sandbox-text-publish-qa" ||
+    a === "--e23-sandbox-image-publish-qa" ||
+    a === "--e23-sandbox-images-publish-qa" ||
+    a.startsWith("--e23-"),
+);
 const qaProfileName = parseQaProfileArg(process.argv);
 const phase =
   process.argv.find((a) => a.startsWith("--phase="))?.split("=")[1] || "first";
@@ -712,6 +723,7 @@ async function boot() {
     (x, y) => marker.show(x, y),
     (execution) => window.webContents.send("creator:execution-start", execution));
   const recorder = new BrowserRecording(window.webContents, path.join(dataPath, "test-runs"));
+  browser.setCaptureGuard(() => recorder.pauseScreencastForCapture());
   let uiPlayAllRunId: string | undefined;
   let uiPlayAllViewportRestore: (() => void) | undefined;
   let armedTest:
@@ -3914,7 +3926,7 @@ async function boot() {
     });
   });
   let closing = false;
-  let closeApproved = selfTest || e20Harness || creatorWorkspaceRestoreCheck;
+  let closeApproved = selfTest || e20Harness || e23Harness || creatorWorkspaceRestoreCheck;
   window.on("closed", () => {
     try {
       postDetailScanLock.dispose();
@@ -4001,7 +4013,7 @@ async function boot() {
   window.show();
   const initialSession = browserSessions.get(activeSessionId);
   try {
-    if (postDetailBrowserCheck || engagementCaptureCheck || creatorWorkspaceRestoreCheck || e20Harness) {
+    if (postDetailBrowserCheck || engagementCaptureCheck || creatorWorkspaceRestoreCheck || e20Harness || e23Harness) {
       // Isolated layout/engagement/E20 smoke: stay on local fixture — never block on Meta/network.
       await browser.navigate(fixture.url);
     } else if (selfTest || initialSession.lastUrl || initialSession.isDefault)
@@ -4474,6 +4486,580 @@ async function boot() {
       return;
     } catch (error) {
       console.error("E20_CREATOR_PUBLISH_QA_FAILED", error);
+      app.exit(1);
+      return;
+    }
+  }
+  const e23PublishVariant = process.argv.includes("--e23-sandbox-images-publish-qa")
+    ? "images"
+    : process.argv.includes("--e23-sandbox-image-publish-qa")
+      ? "image"
+      : process.argv.includes("--e23-sandbox-text-publish-qa")
+        ? "text"
+        : null;
+  if (e23PublishVariant) {
+    try {
+      const outDir = path.join(project, "artifacts", `e23-sandbox-${e23PublishVariant}-publish`);
+      await mkdir(outDir, { recursive: true });
+      const evidenceOut =
+        process.argv.find((a) => a.startsWith("--e23-evidence="))?.slice("--e23-evidence=".length) ||
+        `D:/RPA-Master-Workspace/evidence/e23/creator-first/${e23PublishVariant}-publish.json`;
+      await mkdir(path.dirname(evidenceOut), { recursive: true });
+      const groupUrl =
+        process.argv.find((a) => a.startsWith("--e23-group-url="))?.slice("--e23-group-url=".length) ||
+        "http://127.0.0.1:4174/facebook/groups/product-builders?chaos=0&seed=e23-creator";
+      const seoBase =
+        process.argv.find((a) => a.startsWith("--e23-seo-ops="))?.slice("--e23-seo-ops=".length) ||
+        "http://127.0.0.1:8010";
+      const credsPath =
+        process.argv.find((a) => a.startsWith("--e23-creds="))?.slice("--e23-creds=".length) ||
+        "D:/RPA-Master-Workspace/evidence/e20/qa-credentials.local.json";
+      const actionTagKey =
+        process.argv.find((a) => a.startsWith("--e23-action-tag="))?.slice("--e23-action-tag=".length) ||
+        (e23PublishVariant === "images"
+          ? "qa_sandbox_facebook.group_post_images.publish"
+          : e23PublishVariant === "image"
+            ? "qa_sandbox_facebook.group_post_image.publish"
+            : "qa_sandbox_facebook.group_post_text.publish");
+      const mediaFilesArg =
+        process.argv.find((a) => a.startsWith("--e23-media="))?.slice("--e23-media=".length) ||
+        (e23PublishVariant === "images"
+          ? "D:/RPA-Master-Workspace/evidence/e23/round2/upload-one.png;D:/RPA-Master-Workspace/evidence/e23/round2/upload-two.png"
+          : e23PublishVariant === "image"
+            ? "D:/RPA-Master-Workspace/evidence/e23/round2/upload-one.png"
+            : "");
+      const mediaFiles = mediaFilesArg
+        .split(/[;,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const creds = JSON.parse(await readFile(credsPath, "utf8")) as {
+        users?: Array<{ email?: string; password?: string }>;
+      };
+      const email = creds.users?.[0]?.email || "";
+      const password = creds.users?.[0]?.password || "";
+      if (!email || !password) throw new Error(`E23 creator ${e23PublishVariant} publish: missing QA credentials`);
+      if (e23PublishVariant !== "text" && mediaFiles.length === 0) {
+        throw new Error(`E23 creator ${e23PublishVariant} publish: missing --e23-media files`);
+      }
+      for (const f of mediaFiles) {
+        if (!existsSync(f)) throw new Error(`E23 media file missing: ${f}`);
+      }
+
+      const log = (stage: string, extra?: Record<string, unknown>) => {
+        console.info(`E23_SANDBOX_${e23PublishVariant.toUpperCase()}_PUBLISH`, stage, extra ? JSON.stringify(extra) : "");
+      };
+
+      // Creator product path: restore Creator pane + BrowserCore (same as Gate A).
+      overlays.setPage("post-detail-collector");
+      overlays.setCollectorHost({ x: 280, y: 120, width: 1024, height: 560, active: false });
+      browser.setVisible(false);
+      restoreBrowserForCreatorWorkspace();
+      overlays.setPage("creator");
+      browser.setVisible(true);
+      layoutAndSyncScanLock();
+      await browser.navigate(groupUrl);
+      browser.view.setVisible(true);
+      browser.view.webContents.invalidate();
+      browser.view.webContents.focus();
+      await browser.view.webContents.executeJavaScript(
+        `document.fonts && document.fonts.ready ? document.fonts.ready.then(() => true) : true`,
+        true,
+      );
+      // Park pointer away from Create post so templates are not hover-tinted.
+      try { browser.click(24, 24); } catch { /* ignore */ }
+      await new Promise((r) => setTimeout(r, 1500));
+
+      const viewport = (await browser.view.webContents.executeJavaScript(
+        `({width:innerWidth,height:innerHeight,url:location.href,dpr:devicePixelRatio||1})`,
+        true,
+      )) as { width: number; height: number; url: string; dpr: number };
+      if (viewport.width !== WEB_WIDTH || viewport.height !== WEB_HEIGHT) {
+        throw new Error(`VIEWPORT_MISMATCH expected ${WEB_WIDTH}×${WEB_HEIGHT} got ${viewport.width}×${viewport.height}`);
+      }
+      log("viewport-ok", { viewport });
+
+      const captureDomTarget = async (selectorJs: string, label: string) => {
+        const box = (await browser.view.webContents.executeJavaScript(selectorJs, true)) as {
+          x: number; y: number; width: number; height: number;
+        } | null;
+        if (!box || box.width < 4 || box.height < 4) throw new Error(`${label} missing/invalid box`);
+        // Inset 2px to avoid rounded-corner antialias mismatch between captures.
+        const inset = label.includes("create-post") ? 2 : 0;
+        const roi: Rect = {
+          x: Math.round(box.x) + inset,
+          y: Math.round(box.y) + inset,
+          width: Math.max(4, Math.round(box.width) - inset * 2),
+          height: Math.max(4, Math.round(box.height) - inset * 2),
+        };
+        // Official Creator crop path: BrowserCore capture + sharp extract (same as IPC "crop").
+        const capture = await browser.capture();
+        const source = browser.captureBuffer(capture.id);
+        const cropped = await sharp(source)
+          .extract({ left: roi.x, top: roi.y, width: roi.width, height: roi.height })
+          .png()
+          .toBuffer();
+        if (cropped.length < 64) throw new Error(`${label} Creator crop empty`);
+        const meta = await sharp(cropped).metadata();
+        const assetW = meta.width || roi.width;
+        const assetH = meta.height || roi.height;
+        const finalRoi: Rect = { x: roi.x, y: roi.y, width: assetW, height: assetH };
+        const check = assertViewportSpaceRoi({
+          roi: finalRoi,
+          environment: { width: WEB_WIDTH, height: WEB_HEIGHT },
+          assetWidth: assetW,
+          assetHeight: assetH,
+          expectedOrigin: { x: box.x + inset, y: box.y + inset, tolerance: 2 },
+        });
+        if (!check.ok) {
+          throw new Error(
+            `${label} ROI contract fail: ${check.reason} roi=${JSON.stringify(finalRoi)} box=${JSON.stringify(box)} asset=${assetW}x${assetH}`,
+          );
+        }
+        if (isCropLocalZeroOriginAntiPattern({ roi: finalRoi, domBox: { x: box.x + inset, y: box.y + inset } })) {
+          throw new Error(`${label} crop-local (0,0) anti-pattern`);
+        }
+        const asset = `${randomUUID()}.png`;
+        await writeFile(path.join(assetDir, asset), cropped);
+        return { asset, roi: finalRoi, box, bytes: cropped.length, captureBackend: capture.backend };
+      };
+
+      const createSel = `(() => {
+        const buttons = Array.from(document.querySelectorAll('button'));
+        const el = buttons.find((b) => (b.textContent || '').trim() === 'Create post');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left, y: r.top, width: r.width, height: r.height };
+      })()`;
+      const createCap = await captureDomTarget(createSel, "create-post");
+      log("captured-create", { roi: createCap.roi, box: createCap.box, asset: createCap.asset });
+
+      // Open composer to capture editor/publish templates.
+      // Prefer BrowserCore → CDP Input (real pointer) → invoke React onClick via fiber (authoring only).
+      const clickX = Math.round(createCap.roi.x + createCap.roi.width / 2);
+      const clickY = Math.round(createCap.roi.y + createCap.roi.height / 2);
+      let composerOpenPath: "browser_core" | "cdp_input" | "react_props" = "browser_core";
+      try {
+        browser.click(clickX, clickY);
+      } catch (err) {
+        log("browser-core-click-error", { error: err instanceof Error ? err.message : String(err) });
+      }
+      const isComposerOpenJs = `(() => {
+        const d = document.querySelector('dialog[aria-label="Create post"]');
+        return !!(d && d instanceof HTMLDialogElement && d.open);
+      })()`;
+      await new Promise((r) => setTimeout(r, 1000));
+      let composerOpen = (await browser.view.webContents.executeJavaScript(isComposerOpenJs, true)) as boolean;
+      if (!composerOpen) {
+        composerOpenPath = "cdp_input";
+        const wc = browser.view.webContents;
+        const wasAttached = wc.debugger.isAttached();
+        if (!wasAttached) wc.debugger.attach("1.3");
+        try {
+          await wc.debugger.sendCommand("Input.dispatchMouseEvent", {
+            type: "mouseMoved", x: clickX, y: clickY, button: "none",
+          });
+          await wc.debugger.sendCommand("Input.dispatchMouseEvent", {
+            type: "mousePressed", x: clickX, y: clickY, button: "left", clickCount: 1,
+          });
+          await wc.debugger.sendCommand("Input.dispatchMouseEvent", {
+            type: "mouseReleased", x: clickX, y: clickY, button: "left", clickCount: 1,
+          });
+        } finally {
+          if (!wasAttached && wc.debugger.isAttached()) {
+            try { wc.debugger.detach(); } catch { /* ignore */ }
+          }
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+        composerOpen = (await browser.view.webContents.executeJavaScript(isComposerOpenJs, true)) as boolean;
+      }
+      if (!composerOpen) {
+        composerOpenPath = "react_props";
+        const reacted = (await browser.view.webContents.executeJavaScript(
+          `(() => {
+            const buttons = Array.from(document.querySelectorAll('button'));
+            const el = buttons.find((b) => (b.textContent || '').trim() === 'Create post');
+            if (!el) return { ok: false, reason: 'missing' };
+            let fiber = el[Object.keys(el).find((k) => k.startsWith('__reactFiber$'))];
+            for (let i = 0; i < 8 && fiber; i++, fiber = fiber.return) {
+              const p = fiber.memoizedProps || fiber.pendingProps;
+              if (p && typeof p.onClick === 'function') {
+                p.onClick({ preventDefault() {}, stopPropagation() {}, currentTarget: el, target: el });
+                return { ok: true, via: 'fiber.onClick', depth: i };
+              }
+            }
+            return { ok: false, reason: 'no_onclick' };
+          })()`,
+          true,
+        )) as { ok: boolean; reason?: string; via?: string };
+        log("react-props-click", reacted);
+        await new Promise((r) => setTimeout(r, 1000));
+        composerOpen = (await browser.view.webContents.executeJavaScript(isComposerOpenJs, true)) as boolean;
+      }
+      if (!composerOpen) throw new Error("Composer dialog did not open after Create post click");
+      log("composer-open", { path: composerOpenPath, clickX, clickY });
+
+      const editorSel = `(() => {
+        const el = document.querySelector('dialog[aria-label="Create post"] [role="textbox"][aria-label="Write your post"], dialog .composer-editor [role="textbox"], dialog[aria-label="Create post"] [role="textbox"]');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.left, y: r.top, width: r.width, height: r.height };
+      })()`;
+      // Short body keeps Publish inside the 560px viewport after typing.
+      const marker = `E23 ${randomUUID().slice(0, 8)}`;
+      const editorCap = await captureDomTarget(editorSel, "composer-editor");
+      const publishSel = `(() => {
+        const dialog = document.querySelector('dialog[aria-label="Create post"]');
+        const buttons = Array.from((dialog || document).querySelectorAll('button'));
+        const el = buttons.find((b) => (b.textContent || '').trim() === 'Publish');
+        if (!el) return null;
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        const r = el.getBoundingClientRect();
+        if (r.bottom > innerHeight || r.top < 0 || r.right > innerWidth || r.left < 0) {
+          const body = dialog && dialog.querySelector('.modal-body');
+          if (body) body.scrollTop = body.scrollHeight;
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        const r2 = el.getBoundingClientRect();
+        return { x: r2.left, y: r2.top, width: r2.width, height: r2.height, bottom: r2.bottom, vw: innerWidth, vh: innerHeight };
+      })()`;
+      // Type the same short body Test Lab will use, then capture Publish in-view.
+      browser.click(
+        Math.round(editorCap.roi.x + Math.min(40, editorCap.roi.width / 2)),
+        Math.round(editorCap.roi.y + editorCap.roi.height / 2),
+      );
+      await new Promise((r) => setTimeout(r, 400));
+      await browser.typeOnly(marker, "keyboard");
+      await new Promise((r) => setTimeout(r, 400));
+      // Bring Publish into the 560px viewport (modal body otherwise clips it).
+      await browser.view.webContents.executeJavaScript(
+        `(() => {
+          const d = document.querySelector('dialog[aria-label="Create post"]');
+          const body = d && d.querySelector('.modal-body');
+          if (body) body.scrollTop = body.scrollHeight;
+          const buttons = Array.from((d || document).querySelectorAll('button'));
+          const el = buttons.find((b) => (b.textContent || '').trim() === 'Publish');
+          if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          return el ? el.getBoundingClientRect().toJSON() : null;
+        })()`,
+        true,
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      let mediaCap: { asset: string; roi: Rect; box: { x: number; y: number; width: number; height: number }; bytes: number; captureBackend: string } | null = null;
+      if (e23PublishVariant !== "text") {
+        const mediaSel = `(() => {
+          const dialog = document.querySelector('dialog[aria-label="Create post"]') || document.querySelector('[role="dialog"]');
+          const root = dialog || document;
+          const buttons = Array.from(root.querySelectorAll('button'));
+          const el = buttons.find((b) => /Photo\\/Video/i.test((b.textContent || '').trim()));
+          if (!el) return null;
+          el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          const r = el.getBoundingClientRect();
+          return { x: r.left, y: r.top, width: r.width, height: r.height };
+        })()`;
+        mediaCap = await captureDomTarget(mediaSel, "media-button");
+        log("captured-media", { roi: mediaCap.roi, asset: mediaCap.asset });
+        // Attach authoring media so Publish crop matches post-upload appearance (Client smoke).
+        const mediaClick = {
+          x: Math.round(mediaCap.roi.x + mediaCap.roi.width / 2),
+          y: Math.round(mediaCap.roi.y + mediaCap.roi.height / 2),
+        };
+        await browser.uploadFiles(mediaFiles, () => browser.click(mediaClick.x, mediaClick.y));
+        await new Promise((r) => setTimeout(r, 800));
+        await browser.view.webContents.executeJavaScript(
+          `(() => {
+            const d = document.querySelector('dialog[aria-label="Create post"]');
+            const body = d && d.querySelector('.modal-body');
+            if (body) body.scrollTop = body.scrollHeight;
+            const buttons = Array.from((d || document).querySelectorAll('button'));
+            const el = buttons.find((b) => (b.textContent || '').trim() === 'Publish');
+            if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            return true;
+          })()`,
+          true,
+        );
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      let publishCap = await captureDomTarget(publishSel, "publish-post");
+      log("captured-composer", { editor: editorCap.roi, publish: publishCap.roi, marker, media: mediaCap?.roi ?? null });
+      if (publishCap.roi.y + publishCap.roi.height > WEB_HEIGHT) {
+        throw new Error(`Publish ROI still below viewport: ${JSON.stringify(publishCap.roi)}`);
+      }
+
+      // Close dialog, wipe Sandbox drafts (authoring type would otherwise reopen as duplicate body),
+      // then recapture Create post on a clean feed for Test Lab.
+      await browser.view.webContents.executeJavaScript(
+        `(() => {
+          const d = document.querySelector('dialog[aria-label="Create post"]');
+          const b = d && d.querySelector('button[aria-label="Close dialog"]');
+          if (b) b.click();
+          else if (d instanceof HTMLDialogElement) d.close();
+          try {
+            const key = 'social-sandbox-v1';
+            const raw = localStorage.getItem(key);
+            if (raw) {
+              const state = JSON.parse(raw);
+              state.drafts = {};
+              localStorage.setItem(key, JSON.stringify(state));
+            }
+          } catch (_) {}
+          return true;
+        })()`,
+        true,
+      );
+      await new Promise((r) => setTimeout(r, 400));
+      await browser.navigate(`${groupUrl}${groupUrl.includes("?") ? "&" : "?"}e23=${Date.now()}`);
+      await browser.view.webContents.executeJavaScript(
+        `document.fonts && document.fonts.ready ? document.fonts.ready.then(() => true) : true`,
+        true,
+      );
+      try { browser.click(24, 24); } catch { /* ignore */ }
+      await new Promise((r) => setTimeout(r, 1500));
+      const createCapFresh = await captureDomTarget(createSel, "create-post-fresh");
+      log("recaptured-create", { roi: createCapFresh.roi, asset: createCapFresh.asset });
+
+      {
+        const { matchTemplate } = await import("./visual.js");
+        const probeCapture = await browser.capture();
+        const frameBuf = browser.captureBuffer(probeCapture.id);
+        await writeFile(path.join(outDir, "self-match-frame.png"), frameBuf);
+        const tplBuf = await readFile(path.join(assetDir, createCapFresh.asset));
+        const probeLog: unknown[] = [];
+        const probe = await matchTemplate(frameBuf, tplBuf, createCapFresh.roi, {
+          expand: false,
+          threshold: 0.96,
+          onSearch: (e) => probeLog.push(e),
+        });
+        log("create-self-match", {
+          score: probe.score,
+          ambiguous: probe.ambiguous,
+          frameId: probeCapture.id,
+          frameBytes: frameBuf.length,
+          probeLog,
+        });
+        if (probe.ambiguous || probe.score < 0.96) {
+          throw new Error(`Create post self-match failed score=${probe.score}`);
+        }
+      }
+      const flowTitle =
+        e23PublishVariant === "images"
+          ? "E23 Sandbox Group Post Images"
+          : e23PublishVariant === "image"
+            ? "E23 Sandbox Group Post Image"
+            : "E23 Sandbox Group Post Text";
+      const flow = store.newFlow(flowTitle, 1, {
+        resultType: "status",
+        actionTagKey,
+      });
+      store.setSetting("currentFlow", flow.id);
+      // Persist verifier + dynamic group URL meta on the flow record.
+      const flows = store.flows();
+      const live = flows.find((f) => f.id === flow.id);
+      if (!live) throw new Error("flow missing after create");
+      live.businessVerification = "sandbox_post_presence";
+      live.startUrl = groupUrl;
+      live.urlPattern = "/facebook/groups/{group}";
+      live.pathInputValues = { group: "product-builders" };
+      live.variables = [
+        { id: "v-post-text", key: "post_text", type: "text", description: "Campaign post body" },
+        { id: "v-group", key: "group", type: "text", description: "Group slug" },
+        ...(e23PublishVariant !== "text"
+          ? [{ id: "v-media", key: "media_files", type: "files" as const, description: "Campaign media files" }]
+          : []),
+      ];
+      live.defaultPattern = {
+        values: {
+          "v-post-text": marker,
+          "v-group": "product-builders",
+          ...(e23PublishVariant !== "text" ? { "v-media": mediaFiles } : {}),
+        },
+      };
+      store.saveFlow(live);
+      store.setSetting("currentFlow", live.id);
+
+      const env = { width: WEB_WIDTH, height: WEB_HEIGHT, zoom: 1 as const };
+      // Do not reopen composer after create self-match — keep the feed frame that scored 1.0.
+      const stepOpen = store.saveStep("Open post composer", {
+        action: "CLICK_TARGET",
+        method: "image",
+        threshold: 0.9,
+        timeoutMs: 12000,
+        target: { asset: createCapFresh.asset, roi: createCapFresh.roi, environment: env, matchTo: "none" },
+      });
+      const stepType = store.saveStep("Type campaign content", {
+        action: "CLICK_AND_TYPE",
+        method: "image",
+        threshold: 0.9,
+        timeoutMs: 12000,
+        variableId: "v-post-text",
+        target: { asset: editorCap.asset, roi: editorCap.roi, environment: env, matchTo: "none" },
+      });
+      const mediaSteps: Array<{ id: string; version: number }> = [];
+      if (mediaCap) {
+        // UPLOAD_FILE itself clicks the Photo/Video target then assigns files.
+        // A prior CLICK_TARGET opens the chooser and leaves the crop unmatched on retry.
+        const stepMediaUpload = store.saveStep("Upload campaign media", {
+          action: "UPLOAD_FILE",
+          method: "image",
+          threshold: 0.9,
+          timeoutMs: 20000,
+          variableId: "v-media",
+          target: { asset: mediaCap.asset, roi: mediaCap.roi, environment: env, matchTo: "none" },
+        });
+        mediaSteps.push({ id: stepMediaUpload.id, version: stepMediaUpload.version });
+      }
+      const stepScroll = store.saveStep("Reveal publish actions", {
+        action: "SCROLL",
+        deltaY: 420,
+        timeoutMs: 5000,
+      });
+      const stepSubmit = store.saveStep("Submit publish", {
+        action: "CLICK_TARGET",
+        method: "image",
+        threshold: 0.9,
+        timeoutMs: 12000,
+        target: { asset: publishCap.asset, roi: publishCap.roi, environment: env, matchTo: "none" },
+      });
+      const authored = store.flows().find((f) => f.id === flow.id);
+      const minSteps = e23PublishVariant === "text" ? 4 : 5;
+      if (!authored || authored.steps.length < minSteps) throw new Error("steps not attached to flow");
+      Object.assign(createCap, createCapFresh);
+
+      const pathKey =
+        e23PublishVariant === "images"
+          ? "group_post_images"
+          : e23PublishVariant === "image"
+            ? "group_post_image"
+            : "group_post_text";
+      const packageKey = `qa_sandbox_facebook.${pathKey}.e23-creator-${flow.id.slice(0, 12)}`;
+      store.setSetting(`seoOpsPackageKey:${flow.id}`, packageKey);
+      store.db.prepare("DELETE FROM settings WHERE key IN (?, ?, ?, ?)").run(
+        `seoOpsVersion:${flow.id}`,
+        `seoOpsPublishedDigest:${flow.id}`,
+        `seoOpsPublishedExecutionDigest:${flow.id}`,
+        `seoOpsPendingRelease:${flow.id}`,
+      );
+
+      seoOpsSync.setConfig(seoBase);
+      const login = await seoOpsSync.login(email, password);
+      if (!login || (login as { ok?: boolean }).ok === false) {
+        throw new Error(`SEO-OPS login failed: ${JSON.stringify(login)}`);
+      }
+
+      const sessionId = browserSessions.activeId() || browserSessions.list()[0]?.id;
+      if (!sessionId) throw new Error("No Browser Session for E23 Test Lab");
+      const testCase = testLab.save(undefined, {
+        name: `E23 Creator ${e23PublishVariant} publish`,
+        flowId: flow.id,
+        sessionId,
+        startUrl: groupUrl,
+        recording: true,
+        values: {
+          "v-post-text": marker,
+          "v-group": "product-builders",
+          ...(e23PublishVariant !== "text" ? { "v-media": mediaFiles } : {}),
+        },
+        stepVersions: [
+          { id: stepOpen.id, version: stepOpen.version },
+          { id: stepType.id, version: stepType.version },
+          ...mediaSteps,
+          { id: stepScroll.id, version: stepScroll.version },
+          { id: stepSubmit.id, version: stepSubmit.version },
+        ],
+      });
+      log("test-lab-begin", { caseId: testCase.id, marker, variant: e23PublishVariant });
+      await Promise.race([
+        runTestCase(testCase.id),
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error("E23 Test Lab timed out")), 180_000);
+        }),
+      ]);
+      const caseAfter = testLab.get(testCase.id);
+      const result = caseAfter.lastResult;
+      if (!result?.runId) throw new Error(`Test Lab missing runId: ${JSON.stringify(result)}`);
+      log("test-lab-status", { status: result.status, message: result.message });
+
+      await new Promise((r) => setTimeout(r, 800));
+      const postProbe = (await browser.view.webContents.executeJavaScript(
+        `(() => {
+          const want = ${JSON.stringify(marker)}.toLowerCase();
+          const articles = Array.from(document.querySelectorAll('article.card.post[data-post-id], article.post[data-post-id]'));
+          for (const a of articles) {
+            const text = (a.querySelector('.published-part') || a).innerText || '';
+            if (!text.toLowerCase().includes(want)) continue;
+            const id = (a.getAttribute('data-post-id') || '').trim();
+            const link = a.querySelector('a[aria-label="Post permalink"]');
+            const href = link ? link.getAttribute('href') : null;
+            const author = (a.querySelector('.identity strong') || a.querySelector('.identity a.post-link') || {}).textContent || null;
+            return { postId: id, href, author, textSnippet: text.slice(0, 120) };
+          }
+          return null;
+        })()`,
+        true,
+      )) as { postId: string; href: string | null; author: string | null; textSnippet: string } | null;
+      if (!postProbe?.postId) {
+        throw new Error(`Creator Test Lab did not create Sandbox post for marker=${marker}`);
+      }
+      log("post-verified", postProbe);
+
+      const publishVersion = "1";
+      const demoAttached = await promoteDemo(testCase.id, result.runId, true, publishVersion);
+      const sync = await seoOpsSync.syncFlowNormal(flow.id);
+      const syncBlocked = Array.isArray((sync as { results?: unknown[] }).results)
+        && (sync as { results: Array<{ ok?: boolean }> }).results.some((r) => r.ok === false);
+      const localVersion = store.setting(`seoOpsVersion:${flow.id}`) || publishVersion;
+      const localExec = store.setting(`seoOpsPublishedExecutionDigest:${flow.id}`) || "";
+      const demoExec = (demoAttached as { executionDigest?: string })?.executionDigest || "";
+      const digestsMatch = Boolean(localExec && demoExec && localExec.toLowerCase() === demoExec.toLowerCase());
+
+      const report = {
+        status: !syncBlocked && digestsMatch && postProbe.postId ? "PASS" : "FAIL",
+        creatorNativePublishVerified: true,
+        variant: e23PublishVariant,
+        roiContract: {
+          create: createCap.roi,
+          editor: editorCap.roi,
+          publish: publishCap.roi,
+          media: mediaCap?.roi ?? null,
+          composerOpenPath,
+          note: "viewport-space origins from Creator CDP capture; not crop-local (0,0)",
+        },
+        viewport,
+        groupUrl,
+        actionTagKey,
+        packageKey,
+        version: localVersion,
+        flowId: flow.id,
+        marker,
+        mediaFiles: mediaFiles.length ? mediaFiles : undefined,
+        post: postProbe,
+        executionDigest: localExec,
+        demoExecutionDigest: demoExec,
+        digestsMatch,
+        demoAttached,
+        syncSummary: sync,
+        testLab: {
+          caseId: testCase.id,
+          runId: result.runId,
+          status: result.status,
+          message: result.message,
+        },
+        seoOpsBase: seoBase,
+      };
+      await writeFile(path.join(outDir, "summary.json"), JSON.stringify(report, null, 2));
+      await writeFile(evidenceOut, JSON.stringify(report, null, 2));
+      console.info(`E23_SANDBOX_${e23PublishVariant.toUpperCase()}_PUBLISH_QA`, report.status, JSON.stringify({
+        status: report.status,
+        variant: e23PublishVariant,
+        packageKey: report.packageKey,
+        version: report.version,
+        postId: postProbe.postId,
+        digestsMatch: report.digestsMatch,
+        createRoi: createCap.roi,
+      }));
+      app.exit(report.status === "PASS" ? 0 : 2);
+      return;
+    } catch (error) {
+      console.error(`E23_SANDBOX_${(e23PublishVariant || "text").toUpperCase()}_PUBLISH_QA_FAILED`, error);
       app.exit(1);
       return;
     }

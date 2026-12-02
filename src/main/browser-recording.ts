@@ -52,6 +52,41 @@ export class BrowserRecording {
       .catch(() => {});
   };
 
+  isActive(): boolean {
+    return Boolean(this.active);
+  }
+
+  /** Temporarily stop CDP screencast so PNG captures match authoring (no color shift). */
+  async pauseScreencastForCapture(): Promise<() => Promise<void>> {
+    const run = this.active;
+    if (!run?.lease?.alive) {
+      console.info("E23_CAPTURE_GUARD", "skip-no-screencast");
+      return async () => {};
+    }
+    try {
+      await run.cdp.sendCommand(run.lease, "Page.stopScreencast");
+      console.info("E23_CAPTURE_GUARD", "screencast-paused");
+    } catch (error) {
+      console.info("E23_CAPTURE_GUARD", "pause-failed", error instanceof Error ? error.message : String(error));
+      return async () => {};
+    }
+    return async () => {
+      if (!this.active || this.active.token !== run.token || !run.lease?.alive) return;
+      try {
+        await run.cdp.sendCommand(run.lease, "Page.startScreencast", {
+          format: "jpeg",
+          quality: 75,
+          everyNthFrame: 1,
+          maxWidth: 1280,
+          maxHeight: 720,
+        });
+        console.info("E23_CAPTURE_GUARD", "screencast-resumed");
+      } catch (error) {
+        console.info("E23_CAPTURE_GUARD", "resume-failed", error instanceof Error ? error.message : String(error));
+      }
+    };
+  }
+
   async start(browser: WebContents, caseId: string, runId: string) {
     if (this.active) throw new Error("Recording already active.");
     if (![caseId, runId].every((x) => /^[a-f0-9-]{36}$/.test(x)))

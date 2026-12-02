@@ -31,6 +31,8 @@ export type ScriptReleaseManifest = {
   action_tag_key?: string;
   result_type?: "status" | "collection";
   collection_type?: string;
+  /** Explicit Client business verifier (omit for legacy undeclared fallback). */
+  business_verification?: "wordpress_draft" | "status_execution" | "sandbox_post_presence";
   variables: ScriptVariable[];
   outputs: { key: string; type: string }[];
   steps: Array<Record<string, unknown>>;
@@ -308,25 +310,36 @@ export function assembleBody(
     ? { values: { ...input.flow.defaultPattern.values } }
     : undefined;
   const resultType = input.flow.resultType ?? "status";
+  const businessVerification = input.flow.businessVerification;
   const recoverySteps = stepPayloads.filter((step) => step.targetSource === "recovery_runtime");
   if (recoverySteps.length && (stepPayloads.length !== 1 || recoverySteps[0].action !== "CLICK_TARGET" ||
       recoverySteps[0].target !== "click_coordinates" || variables.length || input.assets?.length ||
       input.flow.actionTagKey || input.flow.scriptRequestId || resultType !== "status")) {
     throw new Error("SCRIPT_EXPORT: Recovery Handler requires one runtime Click, with no variables, assets or Action Tag.");
   }
+  const sandboxOutputs =
+    businessVerification === "sandbox_post_presence"
+      ? [
+          { key: "post_url", type: "text" },
+          { key: "post_id", type: "text" },
+          { key: "group", type: "text" },
+          { key: "author", type: "text" },
+        ]
+      : [
+          { key: "status", type: "text" },
+          { key: "message", type: "text" },
+          { key: "runId", type: "text" },
+          { key: "scenarioId", type: "text" },
+        ];
   const manifest: ScriptReleaseManifest = {
     ...(recoverySteps.length ? { runtime_contract: "recovery_handler_v1" } : {}),
     script_id: input.flow.id,
     ...(input.flow.actionTagKey ? { action_tag_key: input.flow.actionTagKey } : {}),
     result_type: resultType,
     ...(resultType === "collection" && input.flow.collectionType ? { collection_type: input.flow.collectionType } : {}),
+    ...(businessVerification ? { business_verification: businessVerification } : {}),
     variables,
-    outputs: [
-      { key: "status", type: "text" },
-      { key: "message", type: "text" },
-      { key: "runId", type: "text" },
-      { key: "scenarioId", type: "text" },
-    ],
+    outputs: sandboxOutputs,
     steps: stepPayloads,
     runtime_requirements: { runner_min: runnerMin },
     assets: input.assets ?? [],

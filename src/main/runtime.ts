@@ -434,7 +434,9 @@ export class Runtime {
         message = `Đã gửi ${input.method === "clipboard" ? "clipboard paste" : "native text + phím Shift+Enter"}; caret chưa được tự kiểm chứng. Quan sát chữ và xác nhận thủ công hoặc VERIFY riêng.${input.warning ? ` ${input.warning}` : ""}`;
         status = "ACTION_SENT";
       } else if (payload.action === "SCROLL") {
-        this.browser.scroll(payload.deltaY!);
+        // File chooser / CDP upload can leave WebContents unfocused; wheel scroll
+        // still works without keyboard focus (E23 image publish after UPLOAD_FILE).
+        this.browser.scroll(payload.deltaY!, undefined, { requireFocus: false });
         status = "ACTION_SENT";
       } else {
         const files =

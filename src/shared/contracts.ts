@@ -230,6 +230,11 @@ export type Flow = {
   scriptRequestId?: string;
   resultType?: "status" | "collection";
   collectionType?: string;
+  /**
+   * Optional Script Registry business verifier.
+   * Canonical: wordpress_draft | status_execution | sandbox_post_presence.
+   */
+  businessVerification?: "wordpress_draft" | "status_execution" | "sandbox_post_presence";
   pathInputs?: PathInput[];
   urlPattern?: string;
   /** Values for path URL placeholders such as {group_id}. */
