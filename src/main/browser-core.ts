@@ -419,6 +419,8 @@ export class BrowserCore {
   click(x: number, y: number) {
     if (!this.visible || !this.window.isVisible() || this.window.isMinimized())
       throw new Error("POC chỉ gửi input khi browser đang hiển thị.");
+    if (this.bounds.width < 4 || this.bounds.height < 4)
+      throw new Error(`POC: viewport ${this.bounds.width}×${this.bounds.height} — không click vào surface 0×0.`);
     const p = imageToInput(
       x,
       y,
@@ -656,6 +658,8 @@ export class BrowserCore {
     if (requireFocus && !this.view.webContents.isFocused())
       throw new Error("SCROLL: browser cần đang hiển thị và có focus.");
     const bounds = this.view.getBounds();
+    if (bounds.width < 4 || bounds.height < 4)
+      throw new Error(`SCROLL: viewport native ${bounds.width}×${bounds.height} — không gửi wheel vào surface 0×0.`);
     const x = point && Number.isFinite(point.x) ? Math.round(point.x) : Math.round(bounds.width / 2);
     const y = point && Number.isFinite(point.y) ? Math.round(point.y) : Math.round(bounds.height / 2);
     const p = { x, y };

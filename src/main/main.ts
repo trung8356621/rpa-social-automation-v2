@@ -907,8 +907,13 @@ async function boot() {
       await switchBrowserSession(item.sessionId, true, false);
       store.setSetting("currentFlow", flow.id);
       browser.setZoom(flow.zoom);
+      // Match prepareTestCaseRerun: recover from collector/layout hide before any Step input.
+      // Without this, overlays.layout() can keep WebContentsView hidden on Creator page
+      // (browser.visible=false) → page innerWidth/innerHeight 0×0, no focus, empty hit-test.
+      restoreBrowserForCreatorWorkspace();
       overlays.setExpanded("editor", false);
       overlays.setPage("creator");
+      browser.setVisible(true);
       contextReady = true;
       publishLayout(); publish();
       // Every Test Run records browser content automatically (no desktop / no audio).
@@ -937,6 +942,37 @@ async function boot() {
         outcome.message = nav.skipped
           ? `Start URL sẵn sàng (không reload): ${nav.finalUrl}`
           : `Start URL sẵn sàng: ${nav.finalUrl}`;
+        publish();
+      }
+      // Prime compositor + focus after Start URL so position actions see a real viewport.
+      {
+        const surface = await browser.prepareVisibleSurface();
+        if (!surface.ok) {
+          throw new Error(
+            `VIEWPORT_UNAVAILABLE: Test Lab chưa có surface hiển thị (attempts=${surface.attempts}${surface.error ? `; ${surface.error}` : ""}).`,
+          );
+        }
+        if (!browser.view.webContents.isDestroyed()) browser.view.webContents.focus();
+        const viewport = await browser.view.webContents.executeJavaScript(
+          `({width:innerWidth,height:innerHeight,url:location.href})`,
+          true,
+        ) as { width: number; height: number; url: string };
+        const nativeBounds = browser.view.getBounds();
+        logMainEvent(runDir, "test-lab-viewport-preflight", {
+          runId,
+          caseId: id,
+          viewport,
+          nativeBounds,
+          browserVisible: browser.visible,
+          focused: browser.view.webContents.isFocused(),
+          surface,
+        });
+        if (!viewport.width || !viewport.height || nativeBounds.width < 4 || nativeBounds.height < 4) {
+          throw new Error(
+            `VIEWPORT_UNAVAILABLE: viewport ${viewport.width}×${viewport.height}, native ${nativeBounds.width}×${nativeBounds.height}. Dừng trước khi gửi action.`,
+          );
+        }
+        outcome.message = `Viewport sẵn sàng ${viewport.width}×${viewport.height} tại ${viewport.url}`;
         publish();
       }
       // Values are checked in the Case's Browser, before any Step sends input.
@@ -4005,6 +4041,7 @@ async function boot() {
 
       restoreBrowserForCreatorWorkspace();
       overlays.setPage("creator");
+      browser.setVisible(true);
       layoutAndSyncScanLock();
       if (!browser.visible) throw new Error("Creator restore did not show BrowserCore");
       if (browser.isCropOverlayActive) throw new Error("crop overlay leaked after Creator restore");
@@ -4013,6 +4050,20 @@ async function boot() {
       if (browser.view.webContents.id !== webContentsIdBefore) throw new Error("BrowserCore webContents was replaced");
       if (activeSessionId !== sessionBefore) throw new Error("Browser Session changed unexpectedly");
       if (browser.view.webContents.getURL() !== urlBefore) throw new Error("URL/session navigation changed unexpectedly");
+      // E20: after layout-hide → Creator restore, page viewport must be positive (not 0×0).
+      const surface = await browser.prepareVisibleSurface();
+      if (!surface.ok) throw new Error(`Creator restore surface unavailable: ${surface.error ?? "unknown"}`);
+      browser.view.webContents.focus();
+      const viewport = await browser.view.webContents.executeJavaScript(
+        `({width:innerWidth,height:innerHeight})`,
+        true,
+      ) as { width: number; height: number };
+      const nativeBounds = browser.view.getBounds();
+      if (!viewport.width || !viewport.height || nativeBounds.width < 4 || nativeBounds.height < 4) {
+        throw new Error(
+          `Creator restore left zero viewport page=${viewport.width}×${viewport.height} native=${nativeBounds.width}×${nativeBounds.height}`,
+        );
+      }
 
       // Real Creator crop must still block tab switch.
       browser.setCropOverlayActive(true);
@@ -4045,6 +4096,9 @@ async function boot() {
         sessionId: sessionBefore,
         webContentsId: webContentsIdBefore,
         url: urlBefore,
+        viewport,
+        nativeBounds,
+        surface,
       };
       await writeFile(path.join(outDir, "summary.json"), JSON.stringify(report, null, 2));
       console.info("CREATOR_WORKSPACE_RESTORE_CHECK", "PASS", JSON.stringify(report));
@@ -4052,6 +4106,73 @@ async function boot() {
       return;
     } catch (error) {
       console.error("CREATOR_WORKSPACE_RESTORE_CHECK_FAILED", error);
+      app.exit(1);
+      return;
+    }
+  }
+  if (process.argv.includes("--e20-position-qa")) {
+    try {
+      const outDir = path.join(project, "artifacts", "e20-position-qa");
+      await mkdir(outDir, { recursive: true });
+      const qaUrl = process.argv.find((a) => a.startsWith("--e20-qa-url="))?.slice("--e20-qa-url=".length)
+        || "http://127.0.0.1:4173/e20-position-qa.html";
+      // Reproduce E20 hide → restore path used by runTestCase, then prove one real click.
+      overlays.setPage("post-detail-collector");
+      overlays.setCollectorHost({ x: 280, y: 120, width: 1024, height: 560, active: false });
+      browser.setVisible(false);
+      restoreBrowserForCreatorWorkspace();
+      overlays.setPage("creator");
+      browser.setVisible(true);
+      layoutAndSyncScanLock();
+      await browser.navigate(qaUrl);
+      const surface = await browser.prepareVisibleSurface();
+      if (!surface.ok) throw new Error(`surface unavailable: ${surface.error ?? "unknown"}`);
+      browser.view.webContents.focus();
+      const viewport = await browser.view.webContents.executeJavaScript(
+        `({width:innerWidth,height:innerHeight,url:location.href})`,
+        true,
+      ) as { width: number; height: number; url: string };
+      const nativeBounds = browser.view.getBounds();
+      if (!viewport.width || !viewport.height) {
+        throw new Error(`viewport ${viewport.width}×${viewport.height} at ${viewport.url}`);
+      }
+      const expectedBefore = await browser.view.webContents.executeJavaScript(
+        `Number(document.getElementById('qa-counter')?.dataset?.count || 0)`,
+        true,
+      ) as number;
+      const target = await browser.view.webContents.executeJavaScript(
+        `(() => { const el = document.getElementById('qa-target'); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height) }; })()`,
+        true,
+      ) as { x: number; y: number; w: number; h: number } | null;
+      if (!target || target.w < 4 || target.h < 4) throw new Error("qa-target missing or zero-sized");
+      // Engine path: BrowserCore.click image/DIP coords (zoom 1 → CSS client ≈ capture space).
+      browser.click(target.x, target.y);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const actualAfter = await browser.view.webContents.executeJavaScript(
+        `Number(document.getElementById('qa-counter')?.dataset?.count || 0)`,
+        true,
+      ) as number;
+      const hit = await browser.view.webContents.executeJavaScript(
+        `(() => { const el = document.elementFromPoint(${target.x}, ${target.y}); return el ? { id: el.id || null, qa: el.getAttribute('data-qa') } : null; })()`,
+        true,
+      );
+      const report = {
+        status: expectedBefore === 0 && actualAfter === 1 ? "PASS" : "FAIL",
+        qaUrl,
+        viewport,
+        nativeBounds,
+        surface,
+        expectedBefore,
+        actualAfter,
+        target,
+        hit,
+      };
+      await writeFile(path.join(outDir, "summary.json"), JSON.stringify(report, null, 2));
+      console.info("E20_POSITION_QA", report.status, JSON.stringify(report));
+      app.exit(report.status === "PASS" ? 0 : 1);
+      return;
+    } catch (error) {
+      console.error("E20_POSITION_QA_FAILED", error);
       app.exit(1);
       return;
     }

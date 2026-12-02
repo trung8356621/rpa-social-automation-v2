@@ -160,6 +160,22 @@ test("BLOCKED before Browser Session → no screenshot loading placeholder", () 
   );
 });
 
+test("runTestCase restores Creator browser visibility and viewport preflight before steps", async () => {
+  // E20: Test Lab Run must not leave WebContentsView hidden after collector/layout hide.
+  // prepareTestCaseRerun already restored visibility; runTestCase must match that contract.
+  const source = await readFile(new URL("../src/main/main.ts", import.meta.url), "utf8");
+  const runIdx = source.indexOf("async function runTestCase(id: string)");
+  assert.ok(runIdx >= 0, "runTestCase must exist");
+  const runSlice = source.slice(runIdx, runIdx + 6500);
+  assert.match(runSlice, /restoreBrowserForCreatorWorkspace\(\)/);
+  assert.match(runSlice, /browser\.setVisible\(true\)/);
+  assert.match(runSlice, /prepareVisibleSurface\(\)/);
+  assert.match(runSlice, /test-lab-viewport-preflight/);
+  assert.match(runSlice, /VIEWPORT_UNAVAILABLE/);
+  const browserCore = await readFile(new URL("../src/main/browser-core.ts", import.meta.url), "utf8");
+  assert.match(browserCore, /SCROLL: viewport native/);
+});
+
 test("new runId without screenshot does not keep prior-run loading copy", () => {
   const prior = {
     status: "ACTION_SENT" as const,
