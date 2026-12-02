@@ -55,6 +55,12 @@ function validatePayloadInternal(p: Payload, allowDraft: boolean) {
     throw new Error("Action không hỗ trợ.");
   if (p.action === "SLEEP" && p.target)
     throw new Error("SLEEP không dùng target.");
+  if (
+    p.action === "SLEEP" &&
+    !allowDraft &&
+    (typeof p.sleepMs !== "number" || !Number.isFinite(p.sleepMs) || p.sleepMs <= 0)
+  )
+    throw new Error("SLEEP cần sleepMs > 0 (duration thực thi; không dùng timeoutMs thay thế).");
   if (p.action === "QUICK_TAG") {
     if (!allowDraft) {
       if (

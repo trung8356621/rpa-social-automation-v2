@@ -284,6 +284,7 @@ function buildStepPayload(
         ? { inputMethod: s.inputMethod as Payload["inputMethod"] }
         : {}),
       ...(typeof s.deltaY === "number" ? { deltaY: s.deltaY } : {}),
+      ...(typeof s.sleepMs === "number" ? { sleepMs: s.sleepMs } : {}),
       ...(typeof s.quickTagRows === "number" ? { quickTagRows: s.quickTagRows } : {}),
       ...(typeof s.text === "string" ? { text: s.text } : {}),
       ...(Array.isArray(s.files) ? { files: s.files as string[] } : {}),
@@ -295,6 +296,7 @@ function buildStepPayload(
       ...(variableId ? { variableId } : {}),
       ...(typeof s.timeoutMs === "number" ? { timeoutMs: s.timeoutMs } : {}),
       ...(typeof s.deltaY === "number" ? { deltaY: s.deltaY } : {}),
+      ...(typeof s.sleepMs === "number" ? { sleepMs: s.sleepMs } : {}),
       ...(typeof s.text === "string" ? { text: s.text } : {}),
       ...(Array.isArray(s.files) ? { files: s.files as string[] } : {}),
     };

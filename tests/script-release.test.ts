@@ -41,6 +41,42 @@ const caseId = "11111111-1111-1111-1111-111111111111";
 const runId = "22222222-2222-2222-2222-222222222222";
 
 describe("script-release", () => {
+  it("preserves SLEEP sleepMs and SCROLL deltaY in publish body", () => {
+    const sleepStep: Step = {
+      id: "sleep-1",
+      version: 1,
+      name: "Settle media previews",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      payload: { action: "SLEEP", sleepMs: 2500, timeoutMs: 5000 },
+    };
+    const scrollStep: Step = {
+      id: "scroll-1",
+      version: 1,
+      name: "Reveal publish actions",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      payload: { action: "SCROLL", deltaY: 420, timeoutMs: 5000 },
+    };
+    const body = buildScriptPublishBody({
+      flow: {
+        ...flow,
+        id: "gallery-sleep-contract",
+        variables: [],
+        steps: [
+          { id: sleepStep.id, version: 1 },
+          { id: scrollStep.id, version: 1 },
+        ],
+      },
+      steps: [sleepStep, scrollStep],
+      version: "1",
+      packageKey: "qa.sandbox.gallery.sleep.contract",
+    });
+    const sleep = body.manifest.steps.find((s: { action?: string }) => s.action === "SLEEP");
+    const scroll = body.manifest.steps.find((s: { action?: string }) => s.action === "SCROLL");
+    assert.equal(sleep?.sleepMs, 2500);
+    assert.equal(sleep?.timeoutMs, 5000);
+    assert.equal(scroll?.deltaY, 420);
+  });
+
   it("exports only a single Recovery runtime click as a compatible Handler", () => {
     const payload = { action: "CLICK_TARGET", targetSource: "recovery_runtime" } as const;
     validatePayload(payload);

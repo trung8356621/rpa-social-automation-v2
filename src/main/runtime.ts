@@ -235,7 +235,15 @@ export class Runtime {
         overrideId,
         payloads: (override?.segment || [step.payload]).map((p) => {
           const resolved: Payload = p.action === "SLEEP"
-            ? { action: "SLEEP", sleepMs: scope.network.sleepDelayMs }
+            ? {
+                action: "SLEEP",
+                // Prefer authored step duration so package/Test Lab identity match;
+                // fall back to network-mode delay only when sleepMs was never set.
+                sleepMs:
+                  typeof p.sleepMs === "number" && Number.isFinite(p.sleepMs) && p.sleepMs > 0
+                    ? p.sleepMs
+                    : scope.network.sleepDelayMs,
+              }
             : resolvePayload(p, flow);
           validatePayload(resolved);
           return resolved;

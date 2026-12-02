@@ -155,6 +155,8 @@ function mapStepPayloads(
       ...(p.timeoutMs !== undefined ? { timeoutMs: p.timeoutMs } : {}),
       ...(p.inputMethod !== undefined ? { inputMethod: p.inputMethod } : {}),
       ...(p.deltaY !== undefined ? { deltaY: p.deltaY } : {}),
+      // SLEEP duration must survive Creator → Registry → Client (not timeoutMs alone).
+      ...(p.sleepMs !== undefined ? { sleepMs: p.sleepMs } : {}),
       ...(p.quickTagRows !== undefined ? { quickTagRows: p.quickTagRows } : {}),
       ...(p.text !== undefined ? { text: p.text } : {}),
       ...(p.files !== undefined ? { files: p.files } : {}),
