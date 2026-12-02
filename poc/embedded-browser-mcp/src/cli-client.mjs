@@ -139,6 +139,8 @@ export function toolFromCommand(command) {
     press_key: "browser_press_key",
     wait: "browser_wait",
     fixture_probe: "fixture_probe",
+    list_tabs: "browser_list_tabs",
+    select_tab: "browser_select_tab",
   };
   return map[command] || null;
 }

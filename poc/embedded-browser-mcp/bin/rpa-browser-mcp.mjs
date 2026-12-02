@@ -31,6 +31,8 @@ Commands:
   press_key --key KEY [--modifier shift|control|alt]... [--browser-id ID]
   wait [--ms N] [--browser-id ID]
   fixture_probe [--browser-id ID]
+  list_tabs
+  select_tab --tab-id ID
 
 Auth: reads Bearer token from evidence/runtime.json (never printed).
 Requires bridge already running with RPA_EMBEDDED_BROWSER_MCP=1.
@@ -128,6 +130,7 @@ async function main() {
         break;
       case "get_state":
       case "fixture_probe":
+      case "list_tabs":
       case "wait":
         args = {
           browserId,
@@ -135,6 +138,13 @@ async function main() {
           ...(command === "wait" ? { ms: opts.ms != null ? num(opts.ms, "ms") : 250 } : {}),
         };
         data = await qaCall(runtime, tool, args);
+        break;
+      case "select_tab":
+        data = await qaCall(runtime, tool, {
+          browserId,
+          tabId: String(opts["tab-id"] || opts.tabId || ""),
+          ...(args.generation != null ? { generation: args.generation } : {}),
+        });
         break;
       case "screenshot": {
         data = await qaCall(runtime, tool, {

@@ -60,6 +60,7 @@ async function main() {
         RPA_EMBEDDED_BROWSER_MCP_TOKEN: token,
         RPA_EMBEDDED_BROWSER_MCP_PORT: String(port),
         RPA_EMBEDDED_BROWSER_MCP_ALLOWLIST: "http://127.0.0.1,http://localhost",
+        RPA_EMBEDDED_BROWSER_MCP_ALLOW_TAB_SETUP: "1",
       },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: false,
@@ -149,6 +150,89 @@ async function main() {
     });
     report.checks.staleRejection = stale.ok === false && stale.error?.code === "STALE_BROWSER";
 
+    // --- Task A: real Browser Session tab switch via list_tabs / select_tab ---
+    const fixtureUrl = String(state?.data?.url || "http://127.0.0.1:47841/");
+    const tabA = await qaCallRaw(runtimePath, {
+      tool: "qa_ensure_fixture_tab",
+      arguments: { name: "MCP-Tab-A", url: fixtureUrl },
+    });
+    const tabB = await qaCallRaw(runtimePath, {
+      tool: "qa_ensure_fixture_tab",
+      arguments: { name: "MCP-Tab-B", url: fixtureUrl },
+    });
+    report.checks.tabSetup =
+      tabA.ok === true && tabB.ok === true && tabA.data?.tabId && tabB.data?.tabId && tabA.data.tabId !== tabB.data.tabId;
+
+    const idA = tabA.data?.tabId;
+    const idB = tabB.data?.tabId;
+    // Type distinct content on B, then A
+    async function typeOnActive(label) {
+      const shot = await runCli(["screenshot", "--out", path.join(evidenceDir, `tab-${label}-prep.png`)]);
+      const probe = await runCli(["fixture_probe"]);
+      const r = probe.data?.draftRect || probe.data?.nameRect;
+      if (!r || !shot.ok) return { ok: false };
+      await runCli([
+        "click",
+        "--x",
+        String(r.x),
+        "--y",
+        String(r.y),
+        "--image-width",
+        String(shot.data.screenshot.width),
+        "--image-height",
+        String(shot.data.screenshot.height),
+      ]);
+      await runCli(["type", "--text", `tab-content-${label}`]);
+      const afterType = await runCli(["fixture_probe"]);
+      return {
+        ok: String(afterType.data?.draftValue || afterType.data?.nameValue || "").includes(`tab-content-${label}`),
+        partition: afterType.data?.partition,
+        webContentsId: afterType.data?.webContentsId,
+        tabId: afterType.data?.tabId,
+      };
+    }
+
+    await qaCallRaw(runtimePath, { tool: "browser_select_tab", arguments: { tabId: idB } });
+    const typedB = await typeOnActive("B");
+    await qaCallRaw(runtimePath, { tool: "browser_select_tab", arguments: { tabId: idA } });
+    const typedA = await typeOnActive("A");
+
+    const listedTabs = await runCli(["list_tabs"]);
+    report.checks.listTabs =
+      listedTabs.ok === true &&
+      (listedTabs.data?.tabs || []).length >= 2 &&
+      (listedTabs.data?.tabs || []).every((t) => t.tabId && t.browserId === "creator-embedded");
+
+    // A → B → A
+    const toB = await runCli(["select_tab", "--tab-id", idB]);
+    const probeOnB = await runCli(["fixture_probe"]);
+    const shotB = await runCli(["screenshot", "--out", path.join(evidenceDir, "tab-B-active.png")]);
+    const toA = await runCli(["select_tab", "--tab-id", idA]);
+    const probeOnA = await runCli(["fixture_probe"]);
+    const shotA = await runCli(["screenshot", "--out", path.join(evidenceDir, "tab-A-active.png")]);
+
+    const staleTab = await qaCallRaw(runtimePath, {
+      tool: "browser_select_tab",
+      arguments: { tabId: "00000000-0000-0000-0000-000000000000" },
+    });
+
+    report.checks.tabSwitch =
+      toB.ok === true &&
+      toA.ok === true &&
+      toB.data?.tabId === idB &&
+      toA.data?.tabId === idA &&
+      String(probeOnB.data?.draftValue || "").includes("tab-content-B") &&
+      String(probeOnA.data?.draftValue || "").includes("tab-content-A") &&
+      typedA.ok &&
+      typedB.ok &&
+      shotA.ok &&
+      shotB.ok &&
+      typedA.partition !== typedB.partition &&
+      probeOnA.data?.partition === typedA.partition &&
+      probeOnB.data?.partition === typedB.partition &&
+      staleTab.ok === false &&
+      (staleTab.error?.code === "UNKNOWN_TAB" || /không tìm thấy/i.test(String(staleTab.error?.message || "")));
+
     report.checks.noTokenLeak = true;
     report.verdict = Object.values(report.checks).every(Boolean) ? "PASS" : "PARTIAL";
     report.samples = {
@@ -156,6 +240,11 @@ async function main() {
       browser: listed.data?.browsers?.[0],
       after,
       partitionBefore,
+      tabs: listedTabs.data,
+      probeOnA: probeOnA.data,
+      probeOnB: probeOnB.data,
+      typedA,
+      typedB,
     };
     report.bootLogTail = boot.slice(-2500);
   } catch (error) {

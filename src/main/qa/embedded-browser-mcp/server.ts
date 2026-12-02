@@ -53,7 +53,9 @@ export async function listenCreatorQaBridge(options: {
               code === "URL_DENIED" ||
               code === "STALE_BROWSER" ||
               code === "KEY_DENIED" ||
-              code === "INPUT_LOCKED"
+              code === "INPUT_LOCKED" ||
+              code === "UNKNOWN_TAB" ||
+              code === "TOOL_DENIED"
             ? 403
             : 500;
       if (!res.headersSent) {
@@ -144,6 +146,15 @@ async function dispatchQaCall(
       return await host.wait(browserId, args.ms != null ? Number(args.ms) : 250, generation);
     case "fixture_probe":
       return await host.fixtureProbe(browserId, generation);
+    case "browser_list_tabs":
+    case "list_tabs":
+      return host.listTabs();
+    case "browser_select_tab":
+    case "select_tab":
+    case "browser_switch_tab":
+      return await host.selectTab(String(args.tabId || args.id || ""), generation);
+    case "qa_ensure_fixture_tab":
+      return await host.ensureFixtureTab(String(args.name || ""), String(args.url || ""));
     default:
       throw Object.assign(new Error(`Unknown tool: ${tool}`), { code: "UNKNOWN_TOOL" });
   }

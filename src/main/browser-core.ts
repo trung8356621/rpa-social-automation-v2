@@ -58,7 +58,12 @@ export class BrowserCore {
   private currentView: WebContentsView;
   get view() { return this.currentView; }
   private readonly viewListeners = new Set<(contents: WebContents) => void>();
+  /** Parked WebContentsViews by partition — session switch without destroy/reload. */
+  private readonly parkedViews = new Map<string, WebContentsView>();
   private partition: string;
+  getPartition() {
+    return this.partition;
+  }
   readonly bounds: Rect = {
     x: SIDE_WIDTH,
     y: TOP_HEIGHT,
@@ -239,18 +244,31 @@ export class BrowserCore {
     if (partition === this.partition) return;
     await this.flush(); // Abort replacement if the current persistent data cannot be flushed.
     const previous = this.view;
-    const next = this.createView(partition);
+    const previousPartition = this.partition;
+    let next = this.parkedViews.get(partition) ?? null;
+    const reused = Boolean(next);
+    if (next) this.parkedViews.delete(partition);
+    else next = this.createView(partition);
     try { for (const listener of this.viewListeners) listener(next.webContents); }
-    catch (error) { next.webContents.close(); throw error; }
+    catch (error) {
+      if (!reused) next.webContents.close();
+      else this.parkedViews.set(partition, next);
+      throw error;
+    }
     const index = this.window.contentView.children.indexOf(previous);
     next.setBounds(this.bounds);
+    previous.setVisible(false);
     this.window.contentView.removeChildView(previous);
     try { this.window.contentView.addChildView(next, Math.max(0, index)); }
     catch (error) {
       this.window.contentView.addChildView(previous, Math.max(0, index));
-      next.webContents.close();
+      previous.setVisible(this.visible);
+      if (!reused) next.webContents.close();
+      else this.parkedViews.set(partition, next);
       throw error;
     }
+    // Park previous view (keep DOM/session) instead of destroying — enables tab switch without reload.
+    this.parkedViews.set(previousPartition, previous);
     // Invalidate OLD debugger ownership before currentView points at the new WebContents.
     // Prevents a window where browser.view is B but cdpSession is still bound to A.
     this.cdpSession.onViewWillReplace("session-switch");
@@ -258,8 +276,24 @@ export class BrowserCore {
     this.partition = partition;
     this.inputRoute = "unknown";
     this.captures.clear();
+    this.preparedVisibleSurfaceKey = "";
+    next.setVisible(this.visible);
     this.cdpSession.bindWebContents(this.view.webContents);
-    previous.webContents.close({ waitForBeforeUnload: false });
+  }
+
+  /** Close a parked session view (e.g. Browser Session deleted). Active view is never disposed here. */
+  disposeParkedPartition(partition: string) {
+    if (partition === this.partition) return;
+    const parked = this.parkedViews.get(partition);
+    if (!parked) return;
+    this.parkedViews.delete(partition);
+    try {
+      if (!parked.webContents.isDestroyed()) {
+        parked.webContents.close({ waitForBeforeUnload: false });
+      }
+    } catch {
+      /* ignore */
+    }
   }
   async navigate(url: string) {
     this.inputRoute = "unknown";

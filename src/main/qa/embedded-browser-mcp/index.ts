@@ -3,7 +3,10 @@ import path from "node:path";
 import { homedir } from "node:os";
 import type { BrowserCore } from "../../browser-core.js";
 import { createQaBridgeSecurity, newBridgeToken } from "./security.js";
-import { CreatorEmbeddedBrowserMcpHost } from "./host.js";
+import {
+  CreatorEmbeddedBrowserMcpHost,
+  type CreatorQaTabApi,
+} from "./host.js";
 import { listenCreatorQaBridge, type QaBridgeListener } from "./server.js";
 
 export type CreatorQaBridgeHandle = {
@@ -26,6 +29,7 @@ export async function startCreatorEmbeddedBrowserMcp(options: {
   browser: BrowserCore;
   getPartition: () => string;
   getSessionLabel: () => string;
+  tabApi: CreatorQaTabApi;
   runtimeDir: string;
 }): Promise<CreatorQaBridgeHandle | null> {
   if (process.env.RPA_EMBEDDED_BROWSER_MCP !== "1") {
@@ -58,6 +62,7 @@ export async function startCreatorEmbeddedBrowserMcp(options: {
     security,
     options.getPartition,
     options.getSessionLabel,
+    options.tabApi,
   );
   const listener = await listenCreatorQaBridge({ host, security, port });
 

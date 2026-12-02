@@ -512,12 +512,27 @@ async function boot() {
     evidenceDir,
     browserSessions.get(activeSessionId).partition,
   );
+  const qaTabApi: import("./qa/embedded-browser-mcp/host.js").CreatorQaTabApi = {
+    listTabs: () =>
+      browserSessions.list().map((session) => ({
+        tabId: session.id,
+        browserId: "creator-embedded",
+        name: session.name,
+        partition: session.partition,
+        active: session.id === activeSessionId,
+        lastUrl: session.lastUrl ?? null,
+      })),
+    selectTab: async (tabId: string) => {
+      throw new Error(`Tab API not ready for ${tabId}`);
+    },
+  };
   let qaBrowserMcp: Awaited<ReturnType<typeof startCreatorEmbeddedBrowserMcp>> = null;
   try {
     qaBrowserMcp = await startCreatorEmbeddedBrowserMcp({
       browser,
       getPartition: () => browserSessions.get(activeSessionId).partition,
       getSessionLabel: () => activeSessionId,
+      tabApi: qaTabApi,
       runtimeDir: path.join(dataPath, "qa-embedded-browser-mcp"),
     });
     if (qaBrowserMcp) {
@@ -852,6 +867,9 @@ async function boot() {
       // Successful URLs are persisted by main-frame navigation events before this
       // flush. Do not re-add a manually removed Domain Tag just by leaving a Session.
       await collectorNetworkCapture.stopIfActive("browser-session-switch");
+      const currentUrl = browser.view.webContents.isDestroyed()
+        ? ""
+        : browser.view.webContents.getURL();
       await browser.switchPartition(target.partition);
       activeSessionId = id;
       browserSessions.select(id);
@@ -863,9 +881,20 @@ async function boot() {
       publishUrl();
       publishSessions();
       try {
-        if (restoreUrl) {
+        // Parked views already hold live DOM — skip reload when the surface is still on a document.
+        const liveUrl = browser.view.webContents.isDestroyed()
+          ? ""
+          : browser.view.webContents.getURL();
+        const alreadyLive =
+          Boolean(liveUrl) &&
+          liveUrl !== "about:blank" &&
+          (!target.lastUrl || liveUrl === target.lastUrl || liveUrl.startsWith(String(target.lastUrl).split("?")[0]));
+        if (restoreUrl && !alreadyLive) {
           if (target.lastUrl) await browser.navigate(target.lastUrl);
-          else await browser.view.webContents.loadURL("about:blank");
+          else if (!liveUrl || liveUrl === "about:blank")
+            await browser.view.webContents.loadURL("about:blank");
+        } else if (!restoreUrl && (!liveUrl || liveUrl === "about:blank") && currentUrl) {
+          // no-op: caller may navigate explicitly (QA fixture setup)
         }
       } catch (error) {
         sessionError = "Session đã mở nhưng trang chưa tải được. Bạn có thể nhập URL khác.";
@@ -874,6 +903,38 @@ async function boot() {
       return state();
     } finally { switchingSession = false; publishSessions(); }
   }
+  qaTabApi.selectTab = async (tabId: string) => {
+    const target = browserSessions.get(tabId);
+    // restoreUrl=false: reuse parked WebContentsView; do not reload the fixture page.
+    await switchBrowserSession(tabId, true, false);
+    const active = browserSessions.get(activeSessionId);
+    return {
+      tabId: active.id,
+      browserId: "creator-embedded",
+      name: active.name,
+      partition: active.partition,
+      active: true,
+      lastUrl: active.lastUrl ?? null,
+    };
+  };
+  qaTabApi.ensureFixtureTab = async (name: string, url: string) => {
+    let session = browserSessions.list().find((s) => s.name === name);
+    if (!session) session = browserSessions.create(name);
+    await switchBrowserSession(session.id, true, false);
+    const live = browser.view.webContents.getURL();
+    if (live !== url) await browser.navigate(url);
+    browserSessions.recordVisit(session.id, url);
+    publishSessions();
+    const active = browserSessions.get(session.id);
+    return {
+      tabId: active.id,
+      browserId: "creator-embedded",
+      name: active.name,
+      partition: active.partition,
+      active: true,
+      lastUrl: active.lastUrl ?? null,
+    };
+  };
   async function delayBetweenSteps(batchRunId: string, previous: Step, next: Step) {
     if (![previous, next].every(step => store.flow()?.steps.some(ref => ref.id === step.id)))
       throw new Error("Step không thuộc flow.");
@@ -1750,7 +1811,11 @@ async function boot() {
           throw new Error("Test Case đang dùng Session này. Hãy đổi Session hoặc xóa Case trước.");
         if (uiPlayAllRunId) throw new Error("Đợi Play All kết thúc trước khi xóa Session.");
         if (command.confirmed !== true) throw new Error("Cần xác nhận xóa Session.");
-        browserSessions.delete(command.id, activeSessionId);
+        {
+          const doomed = browserSessions.get(command.id);
+          browser.disposeParkedPartition(doomed.partition);
+          browserSessions.delete(command.id, activeSessionId);
+        }
         publishSessions();
         return state();
       case "removeSessionDomain":

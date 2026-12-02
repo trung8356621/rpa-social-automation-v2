@@ -18,6 +18,22 @@ const ALLOWED_KEYS = new Set([
   "End",
 ]);
 
+export type CreatorQaTabInfo = {
+  tabId: string;
+  browserId: string;
+  name: string;
+  partition: string;
+  active: boolean;
+  lastUrl?: string | null;
+};
+
+/** Injected from main — reuses BrowserSessions + switchBrowserSession. */
+export type CreatorQaTabApi = {
+  listTabs: () => CreatorQaTabInfo[];
+  selectTab: (tabId: string) => Promise<CreatorQaTabInfo>;
+  ensureFixtureTab?: (name: string, url: string) => Promise<CreatorQaTabInfo>;
+};
+
 export class CreatorEmbeddedBrowserMcpHost {
   private generation = 1;
   private webContentsId = 0;
@@ -27,6 +43,7 @@ export class CreatorEmbeddedBrowserMcpHost {
     private readonly security: QaBridgeSecurity,
     private readonly getPartition: () => string,
     private readonly getSessionLabel: () => string,
+    private readonly tabApi: CreatorQaTabApi,
   ) {
     this.bindCurrentView();
   }
@@ -292,6 +309,93 @@ export class CreatorEmbeddedBrowserMcpHost {
     return { ok: true, waitedMs: waitMs, state: this.getState(browserId, this.generation) };
   }
 
+  listTabs() {
+    this.security.assertFreshSession();
+    this.bindCurrentView();
+    const tabs = this.tabApi.listTabs();
+    return {
+      browserId: BROWSER_ID,
+      activeTabId: this.getSessionLabel(),
+      activeBrowserId: BROWSER_ID,
+      generation: this.generation,
+      webContentsId: this.webContentsId,
+      partition: this.getPartition(),
+      tabs,
+    };
+  }
+
+  async selectTab(tabId: string, generation?: number) {
+    this.security.assertFreshSession();
+    if (generation != null && Number(generation) !== this.generation) {
+      throw Object.assign(
+        new Error(`Stale browser generation ${generation}; current=${this.generation}`),
+        { code: "STALE_BROWSER" },
+      );
+    }
+    const beforeId = this.getSessionLabel();
+    const beforeWc = this.webContentsId;
+    let selected: CreatorQaTabInfo;
+    try {
+      selected = await this.tabApi.selectTab(String(tabId || ""));
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code) throw error;
+      throw Object.assign(new Error(String((error as Error)?.message || error)), {
+        code: /không tìm thấy|not found/i.test(String((error as Error)?.message || error))
+          ? "UNKNOWN_TAB"
+          : "TAB_SWITCH_FAILED",
+      });
+    }
+    this.bindCurrentView();
+    await this.security.audit("browser_select_tab", {
+      tabId: selected.tabId,
+      fromTabId: beforeId,
+      generation: this.generation,
+      webContentsId: this.webContentsId,
+      previousWebContentsId: beforeWc,
+    });
+    return {
+      ok: true,
+      browserId: BROWSER_ID,
+      tabId: selected.tabId,
+      name: selected.name,
+      partition: selected.partition,
+      active: true,
+      generation: this.generation,
+      webContentsId: this.webContentsId,
+      url: safeUrl(this.requireLive().getURL()),
+      switched: selected.tabId !== beforeId,
+    };
+  }
+
+  async ensureFixtureTab(name: string, url: string) {
+    this.security.assertFreshSession();
+    if (process.env.RPA_EMBEDDED_BROWSER_MCP_ALLOW_TAB_SETUP !== "1") {
+      throw Object.assign(new Error("Fixture tab setup is disabled."), { code: "TOOL_DENIED" });
+    }
+    if (!this.tabApi.ensureFixtureTab) {
+      throw Object.assign(new Error("Fixture tab setup is not wired."), { code: "TOOL_DENIED" });
+    }
+    this.security.assertUrlAllowed(url);
+    const tab = await this.tabApi.ensureFixtureTab(name, url);
+    this.bindCurrentView();
+    await this.security.audit("qa_ensure_fixture_tab", {
+      tabId: tab.tabId,
+      name: tab.name,
+      generation: this.generation,
+    });
+    return {
+      ok: true,
+      browserId: BROWSER_ID,
+      tabId: tab.tabId,
+      name: tab.name,
+      partition: tab.partition,
+      generation: this.generation,
+      webContentsId: this.webContentsId,
+      url: safeUrl(this.requireLive().getURL()),
+    };
+  }
+
   /** Restricted fixture probe — allowlisted pages only; not a general eval tool. */
   async fixtureProbe(browserId = BROWSER_ID, generation?: number) {
     this.assertBrowser(browserId, generation);
@@ -327,7 +431,14 @@ export class CreatorEmbeddedBrowserMcpHost {
       })()`,
       true,
     );
-    return { ...probe, generation: this.generation, webContentsId: this.webContentsId };
+    return {
+      ...probe,
+      generation: this.generation,
+      webContentsId: this.webContentsId,
+      tabId: this.getSessionLabel(),
+      browserId: BROWSER_ID,
+      partition: this.getPartition(),
+    };
   }
 
   private assertBrowser(browserId: string, generation?: number) {
