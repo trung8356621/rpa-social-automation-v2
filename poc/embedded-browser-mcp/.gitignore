@@ -1,0 +1,15 @@
+node_modules/
+.local/
+evidence/runtime.json
+evidence/*.png
+evidence/audit.ndjson
+evidence/boot.log
+evidence/boot-capture.txt
+evidence/diag.log
+evidence/embedded-screenshot.b64.txt
+evidence/verify-report.json
+evidence/cli/*.png
+scripts/diag-imports.mjs
+scripts/electron-hello.mjs
+scripts/smoke-boot.mjs
+.DS_Store

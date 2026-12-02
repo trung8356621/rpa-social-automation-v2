@@ -1,0 +1,52 @@
+{
+  "startedAt": "2026-12-02T19:43:40.150Z",
+  "checks": {
+    "health": true,
+    "list": true,
+    "get_state": "persist:rpa-embedded-mcp-poc",
+    "screenshot": true,
+    "screenshotFile": true,
+    "click": true,
+    "type": true,
+    "scroll": true,
+    "wait": true,
+    "actionsApplied": true,
+    "noTokenLeak": true
+  },
+  "verdict": "PASS",
+  "samples": {
+    "health": {
+      "ok": true,
+      "bridge": "embedded-browser-mcp-poc",
+      "sessionId": "991a62889881a736",
+      "expiresAt": "2026-12-02T20:13:40.492Z",
+      "tokenFingerprint": "5ba9232c8a4b"
+    },
+    "listCount": 1,
+    "screenshot": {
+      "path": "D:\\workspace-2026\\rpa-admin-reference\\poc\\embedded-browser-mcp\\evidence\\cli\\verify-screenshot.png",
+      "bytes": 18760,
+      "width": 1024,
+      "height": 560,
+      "target": "embedded",
+      "url": "http://127.0.0.1:49646/",
+      "backend": "webContents.capturePage",
+      "id": "bb5dcfbb-f002-444f-8f57-a62953c39681",
+      "timestamp": "2026-12-02T19:43:41.867Z"
+    },
+    "after": {
+      "markerText": "POC-MARK",
+      "nameValue": "cli-qa",
+      "scrollY": 400,
+      "statusText": "{\n  \"marker\": \"POC-MARK\",\n  \"name\": \"cli-qa\",\n  \"note\": \"\",\n  \"scrollY\": 400,\n  \"focused\": \"name\"\n}",
+      "focused": "name",
+      "nameRect": {
+        "x": 380,
+        "y": -121,
+        "width": 720,
+        "height": 43
+      }
+    }
+  },
+  "bootLogTail": "\r\nboot enabled=true port=17992\nhost.start begin\nhost.whenReady\nhost.fixtureServer http://127.0.0.1:49646/\nhost.BrowserWindow\nhost.shellLoaded\nhost.WebContentsView\nhost.loadFixture http://127.0.0.1:49646/\nhost.fixtureLoaded\nhost.surfaceWarmok attempt=1\nhost.start done\nmcp listening http://127.0.0.1:17992/mcp\nruntime.json written\n{\"ok\":true,\"bridge\":\"embedded-browser-mcp-poc\",\"mcpUrl\":\"http://127.0.0.1:17992/mcp\",\"healthUrl\":\"http://127.0.0.1:17992/health\",\"qaCallUrl\":\"http://127.0.0.1:17992/qa/call\",\"sessionId\":\"991a62889881a736\",\"expiresAt\":\"2026-12-02T20:13:40.492Z\",\"tokenFingerprint\":\"5ba9232c8a4b\",\"token\":\"[see evidence/runtime.json]\",\"allowlist\":[\"http://127.0.0.1\"],\"note\":\"Loopback only. Default OFF. Not wired into Creator/Client production runtime.\"}\n"
+}

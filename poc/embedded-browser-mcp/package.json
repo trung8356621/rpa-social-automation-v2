@@ -1,0 +1,28 @@
+{
+  "name": "rpa-embedded-browser-mcp-poc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "QA-only MCP bridge POC for Electron WebContentsView (not production runtime).",
+  "main": "src/electron-main.mjs",
+  "bin": {
+    "rpa-browser-mcp": "./bin/rpa-browser-mcp.mjs"
+  },
+  "scripts": {
+    "start": "node scripts/guarded-start.mjs",
+    "verify": "node scripts/verify-poc.mjs",
+    "verify:cli": "node scripts/verify-cli.mjs",
+    "cli": "node bin/rpa-browser-mcp.mjs",
+    "mcp:stdio": "node src/mcp-stdio-proxy.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "electron": "44.9.0"
+  }
+}

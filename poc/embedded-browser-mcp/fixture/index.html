@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>RPA Embedded Browser MCP Fixture</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: "Segoe UI", sans-serif;
+      }
+      body {
+        margin: 0;
+        background: #f4f7fb;
+        color: #152033;
+      }
+      header {
+        background: #0b5fff;
+        color: #fff;
+        padding: 16px 20px;
+      }
+      main {
+        padding: 20px;
+        max-width: 720px;
+      }
+      #marker {
+        width: 180px;
+        height: 48px;
+        background: #ff2d55;
+        color: #fff;
+        display: grid;
+        place-items: center;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        margin: 12px 0 20px;
+      }
+      label {
+        display: block;
+        margin: 12px 0 6px;
+        font-size: 14px;
+      }
+      input,
+      textarea {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 10px 12px;
+        border: 1px solid #c9d4e4;
+        border-radius: 6px;
+        font: inherit;
+      }
+      #scroll-pad {
+        height: 1400px;
+        margin-top: 24px;
+        border: 1px dashed #9eb0c9;
+        background: linear-gradient(#eef3fa, #d9e4f5);
+        padding: 16px;
+      }
+      #status {
+        margin-top: 12px;
+        font-family: ui-monospace, Consolas, monospace;
+        font-size: 13px;
+        white-space: pre-wrap;
+      }
+      button {
+        margin-top: 12px;
+        padding: 8px 14px;
+        border: 0;
+        border-radius: 6px;
+        background: #12263a;
+        color: #fff;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Embedded fixture</strong>
+      <div>Local QA only · no credentials · no social accounts</div>
+    </header>
+    <main>
+      <div id="marker" data-poc="EMBEDDED_MARKER">POC-MARK</div>
+      <p>
+        This page lives inside the <code>WebContentsView</code>. Shell chrome is outside
+        this document and must not appear in bridge screenshots.
+      </p>
+      <label for="name">Name</label>
+      <input id="name" name="name" placeholder="Type here" autocomplete="off" />
+      <label for="note">Note</label>
+      <textarea id="note" name="note" rows="4" placeholder="Notes"></textarea>
+      <button id="ping" type="button">Ping</button>
+      <div id="status">ready</div>
+      <div id="scroll-pad">
+        <p>Scroll target region</p>
+        <p id="bottom-flag">BOTTOM-FLAG</p>
+      </div>
+    </main>
+    <script>
+      const status = document.getElementById("status");
+      const name = document.getElementById("name");
+      const note = document.getElementById("note");
+      const ping = document.getElementById("ping");
+      const update = () => {
+        status.textContent = JSON.stringify(
+          {
+            marker: "POC-MARK",
+            name: name.value,
+            note: note.value,
+            scrollY: Math.round(window.scrollY),
+            focused: document.activeElement && document.activeElement.id,
+          },
+          null,
+          2,
+        );
+      };
+      name.addEventListener("input", update);
+      note.addEventListener("input", update);
+      window.addEventListener("scroll", update);
+      ping.addEventListener("click", () => {
+        status.textContent = JSON.stringify({ clicked: "ping", at: Date.now() }, null, 2);
+      });
+      update();
+    </script>
+  </body>
+</html>
