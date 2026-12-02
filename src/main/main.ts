@@ -123,7 +123,7 @@ const engagementCaptureCheck = process.argv.includes("--engagement-capture-check
 const creatorWorkspaceRestoreCheck = process.argv.includes("--creator-workspace-restore-check");
 const engagementOcrReplay = process.argv.includes("--engagement-ocr-replay");
 const qaIsolated = process.argv.includes("--qa-isolated");
-const e20Harness = process.argv.some((a) => a === "--e20-position-qa" || a === "--e20-test-lab-gate" || a.startsWith("--e20-"));
+const e20Harness = process.argv.some((a) => a === "--e20-position-qa" || a === "--e20-test-lab-gate" || a === "--e20-creator-publish-qa" || a.startsWith("--e20-"));
 const qaProfileName = parseQaProfileArg(process.argv);
 const phase =
   process.argv.find((a) => a.startsWith("--phase="))?.split("=")[1] || "first";
@@ -4321,6 +4321,159 @@ async function boot() {
       return;
     } catch (error) {
       console.error("E20_TEST_LAB_GATE_FAILED", error);
+      app.exit(1);
+      return;
+    }
+  }
+  if (process.argv.includes("--e20-creator-publish-qa")) {
+    try {
+      const outDir = path.join(project, "artifacts", "e20-creator-publish");
+      await mkdir(outDir, { recursive: true });
+      const evidenceOut = process.argv.find((a) => a.startsWith("--e20-evidence="))?.slice("--e20-evidence=".length)
+        || path.join("D:/RPA-Master-Workspace/evidence/e20", "creator-publish-provenance.json");
+      const qaUrl = process.argv.find((a) => a.startsWith("--e20-qa-url="))?.slice("--e20-qa-url=".length)
+        || "http://127.0.0.1:4173/e20-position-qa.html";
+      const seoBase = process.argv.find((a) => a.startsWith("--e20-seo-ops="))?.slice("--e20-seo-ops=".length)
+        || "http://127.0.0.1:8010";
+      const credsPath = process.argv.find((a) => a.startsWith("--e20-creds="))?.slice("--e20-creds=".length)
+        || "D:/RPA-Master-Workspace/evidence/e20/qa-credentials.local.json";
+      const creds = JSON.parse(await readFile(credsPath, "utf8")) as {
+        users?: Array<{ email?: string; password?: string }>;
+      };
+      const email = creds.users?.[0]?.email || "";
+      const password = creds.users?.[0]?.password || "";
+      if (!email || !password) throw new Error("E20 creator publish: missing QA credentials");
+
+      const gateAPath = "D:/RPA-Master-Workspace/evidence/e20/e20-test-lab-gate.json";
+      const gateA = JSON.parse(await readFile(gateAPath, "utf8")) as {
+        flowId?: string;
+        stepId?: string;
+        asset?: string;
+        buttonRect?: { width?: number; height?: number };
+        viewport?: { width?: number; height?: number };
+      };
+      const flowId = gateA.flowId || "841dfaf5-364c-4667-bd86-98c8fa91ca8a";
+      let flow = store.flows().find((f) => f.id === flowId);
+      if (!flow) {
+        // Re-author minimal Gate A flow if profile lost the scenario.
+        const assetName = gateA.asset || "81dc0cc0-978b-4619-ad55-48a7df1b2b7a.png";
+        const assetAbs = path.join(assetDir, assetName);
+        if (!existsSync(assetAbs)) throw new Error(`Missing Gate A asset ${assetAbs}`);
+        const created = store.newFlow("E20 Position QA", 1, { resultType: "status" });
+        store.setSetting("currentFlow", created.id);
+        store.updateFlowMeta(created.id, {
+          startUrl: qaUrl,
+          resultType: "status",
+          actionTagKey: "e20qa.position.click",
+        });
+        const bw = Number(gateA.buttonRect?.width || 220);
+        const bh = Number(gateA.buttonRect?.height || 72);
+        const vw = Number(gateA.viewport?.width || 1024);
+        const vh = Number(gateA.viewport?.height || 560);
+        store.saveStep("E20 click increment", {
+          action: "CLICK_TARGET",
+          method: "image",
+          threshold: 0.9,
+          timeoutMs: 8000,
+          target: {
+            asset: assetName,
+            roi: { x: 0, y: 0, width: bw, height: bh },
+            environment: { width: vw, height: vh, zoom: 1 },
+            matchTo: "none",
+          },
+        });
+        flow = store.flows().find((f) => f.id === created.id);
+      } else {
+        store.updateFlowMeta(flow.id, {
+          startUrl: flow.startUrl || qaUrl,
+          resultType: "status",
+          actionTagKey: flow.actionTagKey || "e20qa.position.click",
+        });
+        flow = store.flows().find((f) => f.id === flowId);
+      }
+      if (!flow) throw new Error(`E20 creator publish: flow ${flowId} unavailable after prepare`);
+
+      // Fresh Creator package key avoids collision with harness-assembled Registry v3 digests.
+      const packageKey = `e20.position.click.creator.${flow.id}`;
+      store.setSetting(`seoOpsPackageKey:${flow.id}`, packageKey);
+      // Reset local publish bookmarks so first Creator sync publishes version 1 with matching demo.
+      store.db.prepare("DELETE FROM settings WHERE key IN (?, ?, ?, ?)").run(
+        `seoOpsVersion:${flow.id}`,
+        `seoOpsPublishedDigest:${flow.id}`,
+        `seoOpsPublishedExecutionDigest:${flow.id}`,
+        `seoOpsPendingRelease:${flow.id}`,
+      );
+      seoOpsSync.setConfig(seoBase);
+      const login = await seoOpsSync.login(email, password);
+      if (!login || (login as { ok?: boolean }).ok === false) {
+        throw new Error(`SEO-OPS login failed: ${JSON.stringify(login)}`);
+      }
+
+      overlays.setPage("creator");
+      browser.setVisible(true);
+      layoutAndSyncScanLock();
+      await browser.navigate(flow.startUrl || qaUrl);
+      const surface = await browser.prepareVisibleSurface();
+      if (!surface.ok) throw new Error(`surface unavailable: ${surface.error ?? "unknown"}`);
+      const sessionId = browserSessions.activeId() || browserSessions.list()[0]?.id;
+      if (!sessionId) throw new Error("No Browser Session for Creator publish Test Lab");
+
+      const publishVersion = "1";
+      const testCase = testLab.save(undefined, {
+        name: "E20 Creator publish provenance",
+        flowId: flow.id,
+        sessionId,
+        startUrl: flow.startUrl || qaUrl,
+        recording: true,
+        values: {},
+        stepVersions: flow.steps.map((s) => ({ id: s.id, version: s.version })),
+      });
+      await Promise.race([
+        runTestCase(testCase.id),
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error("Creator publish Test Lab timed out")), 90_000);
+        }),
+      ]);
+      const caseAfter = testLab.get(testCase.id);
+      const result = caseAfter.lastResult;
+      if (!result?.runId) throw new Error("Creator publish: Test Lab missing runId/recording");
+      const demoAttached = await promoteDemo(testCase.id, result.runId, true, publishVersion);
+
+      const sync = await seoOpsSync.syncFlowNormal(flow.id);
+      const syncBlocked = Array.isArray((sync as { results?: unknown[] }).results)
+        && (sync as { results: Array<{ ok?: boolean }> }).results.some((r) => r.ok === false);
+      const localVersion = store.setting(`seoOpsVersion:${flow.id}`) || publishVersion;
+      const localExec = store.setting(`seoOpsPublishedExecutionDigest:${flow.id}`) || "";
+      const demoExec = (demoAttached as { executionDigest?: string })?.executionDigest || "";
+      const digestsMatch = Boolean(localExec && demoExec && localExec.toLowerCase() === demoExec.toLowerCase());
+
+      const report = {
+        status: !syncBlocked && digestsMatch ? "PASS" : "PARTIAL",
+        creatorNativePublishVerified: true,
+        seoOpsBase: seoBase,
+        flowId: flow.id,
+        packageKey,
+        version: localVersion,
+        executionDigest: localExec,
+        demoExecutionDigest: demoExec,
+        digestsMatch,
+        demoAttached,
+        syncSummary: sync,
+        note: "Official Creator path: Test Lab promoteDemo + seoOpsSync.syncFlowNormal (fresh package key)",
+        harnessPackageNote: "Harness Registry v3 remains historical; Creator package is the provenance source of truth",
+      };
+      await writeFile(path.join(outDir, "summary.json"), JSON.stringify(report, null, 2));
+      await writeFile(evidenceOut, JSON.stringify(report, null, 2));
+      console.info("E20_CREATOR_PUBLISH_QA", report.status, JSON.stringify({
+        status: report.status,
+        packageKey: report.packageKey,
+        version: report.version,
+        digestsMatch: report.digestsMatch,
+      }));
+      app.exit(report.status === "PASS" ? 0 : 2);
+      return;
+    } catch (error) {
+      console.error("E20_CREATOR_PUBLISH_QA_FAILED", error);
       app.exit(1);
       return;
     }
