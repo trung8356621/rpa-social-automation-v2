@@ -301,10 +301,29 @@ export class BrowserCore {
     this.view.setVisible(true);
     wc.invalidate();
     let lastError = "EMPTY_SURFACE_FRAME";
+    const captureOnce = async (stayHidden: boolean) => {
+      const frame = await Promise.race([
+        wc.capturePage(undefined, stayHidden ? { stayHidden: true } : undefined),
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error(stayHidden ? "CAPTURE_STAYHIDDEN_TIMEOUT" : "CAPTURE_PAGE_TIMEOUT")), 2500);
+        }),
+      ]);
+      return frame;
+    };
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        await wc.executeJavaScript("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))", true);
-        const frame = await wc.capturePage();
+        // Occluded windows may never fire rAF — bound the wait.
+        await Promise.race([
+          wc.executeJavaScript(
+            "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+            true,
+          ),
+          new Promise<void>((resolve) => setTimeout(resolve, 500)),
+        ]);
+        let frame = await captureOnce(false).catch(async (error) => {
+          lastError = error instanceof Error ? error.message : String(error);
+          return captureOnce(true);
+        });
         if (!frame.isEmpty()) {
           this.preparedVisibleSurfaceKey = surfaceKey;
           wc.invalidate();
@@ -316,6 +335,8 @@ export class BrowserCore {
       await new Promise(resolve => setTimeout(resolve, 50));
       wc.invalidate();
     }
+    // Occluded/RDP windows can stall capturePage forever; do not block Test Lab forever.
+    // Viewport JS + native bounds remain the hard gate in runTestCase preflight.
     return { ok: false, attempts: 2, error: lastError };
   }
 

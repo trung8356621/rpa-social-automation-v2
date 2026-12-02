@@ -123,6 +123,7 @@ const engagementCaptureCheck = process.argv.includes("--engagement-capture-check
 const creatorWorkspaceRestoreCheck = process.argv.includes("--creator-workspace-restore-check");
 const engagementOcrReplay = process.argv.includes("--engagement-ocr-replay");
 const qaIsolated = process.argv.includes("--qa-isolated");
+const e20Harness = process.argv.some((a) => a === "--e20-position-qa" || a === "--e20-test-lab-gate" || a.startsWith("--e20-"));
 const qaProfileName = parseQaProfileArg(process.argv);
 const phase =
   process.argv.find((a) => a.startsWith("--phase="))?.split("=")[1] || "first";
@@ -946,13 +947,9 @@ async function boot() {
       }
       // Prime compositor + focus after Start URL so position actions see a real viewport.
       {
-        const surface = await browser.prepareVisibleSurface();
-        if (!surface.ok) {
-          throw new Error(
-            `VIEWPORT_UNAVAILABLE: Test Lab chưa có surface hiển thị (attempts=${surface.attempts}${surface.error ? `; ${surface.error}` : ""}).`,
-          );
-        }
+        browser.view.setVisible(true);
         if (!browser.view.webContents.isDestroyed()) browser.view.webContents.focus();
+        const surface = await browser.prepareVisibleSurface();
         const viewport = await browser.view.webContents.executeJavaScript(
           `({width:innerWidth,height:innerHeight,url:location.href})`,
           true,
@@ -967,9 +964,11 @@ async function boot() {
           focused: browser.view.webContents.isFocused(),
           surface,
         });
+        // Hard gate is page/native size. Surface capture can fail when the window is occluded
+        // (capturePage stall); do not treat that alone as VIEWPORT_UNAVAILABLE.
         if (!viewport.width || !viewport.height || nativeBounds.width < 4 || nativeBounds.height < 4) {
           throw new Error(
-            `VIEWPORT_UNAVAILABLE: viewport ${viewport.width}×${viewport.height}, native ${nativeBounds.width}×${nativeBounds.height}. Dừng trước khi gửi action.`,
+            `VIEWPORT_UNAVAILABLE: viewport ${viewport.width}×${viewport.height}, native ${nativeBounds.width}×${nativeBounds.height}${surface.ok ? "" : `; surface=${surface.error ?? "failed"}`}. Dừng trước khi gửi action.`,
           );
         }
         outcome.message = `Viewport sẵn sàng ${viewport.width}×${viewport.height} tại ${viewport.url}`;
@@ -3915,7 +3914,7 @@ async function boot() {
     });
   });
   let closing = false;
-  let closeApproved = selfTest;
+  let closeApproved = selfTest || e20Harness || creatorWorkspaceRestoreCheck;
   window.on("closed", () => {
     try {
       postDetailScanLock.dispose();
@@ -4002,8 +4001,8 @@ async function boot() {
   window.show();
   const initialSession = browserSessions.get(activeSessionId);
   try {
-    if (postDetailBrowserCheck || engagementCaptureCheck || creatorWorkspaceRestoreCheck) {
-      // Isolated layout/engagement smoke: stay on local fixture — never block on Meta/network.
+    if (postDetailBrowserCheck || engagementCaptureCheck || creatorWorkspaceRestoreCheck || e20Harness) {
+      // Isolated layout/engagement/E20 smoke: stay on local fixture — never block on Meta/network.
       await browser.navigate(fixture.url);
     } else if (selfTest || initialSession.lastUrl || initialSession.isDefault)
       await browser.navigate(selfTest ? fixture.url : initialSession.lastUrl || fixture.url);
@@ -4173,6 +4172,155 @@ async function boot() {
       return;
     } catch (error) {
       console.error("E20_POSITION_QA_FAILED", error);
+      app.exit(1);
+      return;
+    }
+  }
+  if (process.argv.includes("--e20-test-lab-gate")) {
+    try {
+      const outDir = path.join(project, "artifacts", "e20-test-lab-gate");
+      await mkdir(outDir, { recursive: true });
+      const qaUrl = process.argv.find((a) => a.startsWith("--e20-qa-url="))?.slice("--e20-qa-url=".length)
+        || "http://127.0.0.1:4173/e20-position-qa.html";
+      const logGate = (stage: string, extra?: Record<string, unknown>) => {
+        console.info("E20_TEST_LAB_GATE_STAGE", stage, extra ? JSON.stringify(extra) : "");
+      };
+      logGate("begin", { qaUrl, dataPath });
+      // Gate A product path: layout-hide → Creator restore → Author CLICK_TARGET → Test Lab runTestCase + recorder.
+      overlays.setPage("post-detail-collector");
+      overlays.setCollectorHost({ x: 280, y: 120, width: 1024, height: 560, active: false });
+      browser.setVisible(false);
+      restoreBrowserForCreatorWorkspace();
+      overlays.setPage("creator");
+      browser.setVisible(true);
+      layoutAndSyncScanLock();
+      logGate("restored-creator");
+      await browser.navigate(qaUrl);
+      logGate("navigated", { url: browser.view.webContents.getURL() });
+      browser.view.setVisible(true);
+      browser.view.webContents.invalidate();
+      browser.view.webContents.focus();
+      const viewport = await browser.view.webContents.executeJavaScript(
+        `({width:innerWidth,height:innerHeight,url:location.href})`,
+        true,
+      ) as { width: number; height: number; url: string };
+      const nativeBounds = browser.view.getBounds();
+      if (!viewport.width || !viewport.height || nativeBounds.width < 4 || nativeBounds.height < 4) {
+        throw new Error(`viewport ${viewport.width}×${viewport.height} native ${nativeBounds.width}×${nativeBounds.height}`);
+      }
+      logGate("viewport-ok", { viewport, nativeBounds });
+      const buttonRect = await browser.view.webContents.executeJavaScript(
+        `(() => { const el = document.getElementById('qa-target'); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }; })()`,
+        true,
+      ) as { x: number; y: number; width: number; height: number } | null;
+      if (!buttonRect || buttonRect.width < 4 || buttonRect.height < 4) throw new Error("qa-target missing");
+      // Authoring: CDP clip of the live button (pixel-faithful template for image match).
+      const wc = browser.view.webContents;
+      const wasAttached = wc.debugger.isAttached();
+      if (!wasAttached) wc.debugger.attach("1.3");
+      let cropped: Buffer;
+      try {
+        const shot = await wc.debugger.sendCommand("Page.captureScreenshot", {
+          format: "png",
+          fromSurface: true,
+          clip: {
+            x: buttonRect.x,
+            y: buttonRect.y,
+            width: buttonRect.width,
+            height: buttonRect.height,
+            scale: 1,
+          },
+        }) as { data: string };
+        cropped = Buffer.from(shot.data, "base64");
+      } finally {
+        if (!wasAttached && wc.debugger.isAttached()) {
+          try { wc.debugger.detach(); } catch { /* ignore */ }
+        }
+      }
+      if (cropped.length < 64) throw new Error("CDP button clip empty");
+      const asset = `${randomUUID()}.png`;
+      await writeFile(path.join(assetDir, asset), cropped);
+      logGate("captured", { bytes: cropped.length, buttonRect });
+      const flow = store.newFlow("E20 Position QA", 1, { resultType: "status" });
+      store.setSetting("currentFlow", flow.id);
+      store.updateFlowMeta(flow.id, { startUrl: qaUrl });
+      const step = store.saveStep("E20 click increment", {
+        action: "CLICK_TARGET",
+        method: "image",
+        threshold: 0.9,
+        timeoutMs: 8000,
+        target: {
+          asset,
+          roi: { x: 0, y: 0, width: buttonRect.width, height: buttonRect.height },
+          environment: { width: WEB_WIDTH, height: WEB_HEIGHT, zoom: 1 },
+          matchTo: "none",
+        },
+      });
+      const sessionId = browserSessions.activeId() || browserSessions.list()[0]?.id;
+      if (!sessionId) throw new Error("No Browser Session for Test Lab case");
+      const testCase = testLab.save(undefined, {
+        name: "E20 Gate A position",
+        flowId: flow.id,
+        sessionId,
+        startUrl: qaUrl,
+        recording: true,
+        values: {},
+        stepVersions: [{ id: step.id, version: step.version }],
+      });
+      logGate("authored", { flowId: flow.id, stepId: step.id, caseId: testCase.id, asset });
+      const expectedBefore = 0; // runTestCase reloads Start URL before Step 1
+      const runTimeoutMs = 90000;
+      await Promise.race([
+        runTestCase(testCase.id),
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error(`runTestCase timed out after ${runTimeoutMs}ms`)), runTimeoutMs);
+        }),
+      ]);
+      logGate("run-finished");
+      const caseAfter = testLab.get(testCase.id);
+      const result = caseAfter.lastResult;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const actualAfter = await browser.view.webContents.executeJavaScript(
+        `Number(document.getElementById('qa-counter')?.dataset?.count || 0)`,
+        true,
+      ) as number;
+      const recordingAbs = result?.recordingPath
+        ? path.join(dataPath, "test-runs", testCase.id, result.runId!, "recording.webm")
+        : "";
+      let recordingBytes = 0;
+      if (recordingAbs && existsSync(recordingAbs)) recordingBytes = (await stat(recordingAbs)).size;
+      let demoAttached: unknown;
+      if (result?.runId && recordingBytes > 0) {
+        try { demoAttached = await promoteDemo(testCase.id, result.runId, true, "1"); }
+        catch (error) { demoAttached = { error: error instanceof Error ? error.message : String(error) }; }
+      }
+      const gatePass = actualAfter === 1 && recordingBytes > 0 && Boolean(result?.runId);
+      const report = {
+        status: gatePass ? "PASS" : "FAIL",
+        qaUrl,
+        viewport,
+        nativeBounds,
+        flowId: flow.id,
+        stepId: step.id,
+        caseId: testCase.id,
+        runId: result?.runId ?? null,
+        caseStatus: result?.status ?? null,
+        caseMessage: result?.message ?? null,
+        expectedBefore,
+        actualAfter,
+        recordingPath: result?.recordingPath ?? null,
+        recordingBytes,
+        recordingError: result?.recordingError ?? null,
+        demoAttached,
+        buttonRect,
+        asset,
+      };
+      await writeFile(path.join(outDir, "summary.json"), JSON.stringify(report, null, 2));
+      console.info("E20_TEST_LAB_GATE", report.status, JSON.stringify(report));
+      app.exit(gatePass ? 0 : 1);
+      return;
+    } catch (error) {
+      console.error("E20_TEST_LAB_GATE_FAILED", error);
       app.exit(1);
       return;
     }
