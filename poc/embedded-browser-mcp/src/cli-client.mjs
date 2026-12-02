@@ -11,13 +11,15 @@ export const CLI_EVIDENCE_DIR = path.join(EVIDENCE_DIR, "cli");
  * Load loopback bridge runtime without exposing the Bearer token to callers' stdout.
  * Token is kept in-memory only for Authorization headers.
  */
-export async function loadRuntime(runtimePath = path.join(EVIDENCE_DIR, "runtime.json")) {
+export async function loadRuntime(
+  runtimePath = process.env.RPA_EMBEDDED_BROWSER_MCP_RUNTIME || path.join(EVIDENCE_DIR, "runtime.json"),
+) {
   let raw;
   try {
     raw = await readFile(runtimePath, "utf8");
   } catch {
     const err = new Error(
-      "Bridge runtime not found. Start with RPA_EMBEDDED_BROWSER_MCP=1 (npm start) first.",
+      "Bridge runtime not found. Set RPA_EMBEDDED_BROWSER_MCP_RUNTIME or start the QA bridge first.",
     );
     err.code = "RUNTIME_MISSING";
     throw err;
@@ -36,6 +38,8 @@ export async function loadRuntime(runtimePath = path.join(EVIDENCE_DIR, "runtime
     throw err;
   }
   return {
+    app: runtime.app || null,
+    instanceId: runtime.instanceId || null,
     mcpUrl: runtime.mcpUrl,
     healthUrl: runtime.healthUrl,
     qaCallUrl: runtime.qaCallUrl,
@@ -43,11 +47,14 @@ export async function loadRuntime(runtimePath = path.join(EVIDENCE_DIR, "runtime
     expiresAt: runtime.expiresAt,
     tokenFingerprint: runtime.tokenFingerprint,
     token: runtime.token,
+    runtimePath,
   };
 }
 
 export function publicRuntimeView(runtime) {
   return {
+    app: runtime.app || null,
+    instanceId: runtime.instanceId || null,
     mcpUrl: runtime.mcpUrl,
     healthUrl: runtime.healthUrl,
     qaCallUrl: runtime.qaCallUrl,

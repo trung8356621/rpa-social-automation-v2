@@ -1,0 +1,376 @@
+import { randomUUID } from "node:crypto";
+import type { BrowserCore } from "../../browser-core.js";
+import type { QaBridgeSecurity } from "./security.js";
+
+const BROWSER_ID = "creator-embedded";
+
+const ALLOWED_KEYS = new Set([
+  "Enter",
+  "Tab",
+  "Escape",
+  "Backspace",
+  "Delete",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+]);
+
+export class CreatorEmbeddedBrowserMcpHost {
+  private generation = 1;
+  private webContentsId = 0;
+
+  constructor(
+    private readonly browser: BrowserCore,
+    private readonly security: QaBridgeSecurity,
+    private readonly getPartition: () => string,
+    private readonly getSessionLabel: () => string,
+  ) {
+    this.bindCurrentView();
+  }
+
+  /** Call from BrowserCore.onViewCreated — bumps generation so stale IDs fail closed. */
+  onViewCreated() {
+    this.generation += 1;
+    this.bindCurrentView();
+    void this.security.audit("view.replaced", {
+      generation: this.generation,
+      webContentsId: this.webContentsId,
+    });
+  }
+
+  private bindCurrentView() {
+    const wc = this.browser.view.webContents;
+    this.webContentsId = wc.isDestroyed() ? 0 : wc.id;
+  }
+
+  listBrowsers() {
+    this.security.assertFreshSession();
+    const wc = this.requireLive();
+    return {
+      browsers: [
+        {
+          id: BROWSER_ID,
+          kind: "WebContentsView",
+          app: "creator",
+          generation: this.generation,
+          webContentsId: this.webContentsId,
+          url: safeUrl(wc.getURL()),
+          title: wc.getTitle(),
+          bounds: { ...this.browser.bounds },
+          nativeBounds: this.browser.view.getBounds(),
+          zoom: wc.getZoomFactor(),
+          partition: this.getPartition(),
+          sessionLabel: this.getSessionLabel(),
+        },
+      ],
+    };
+  }
+
+  getState(browserId = BROWSER_ID, generation?: number) {
+    this.assertBrowser(browserId, generation);
+    const wc = this.requireLive();
+    return {
+      id: BROWSER_ID,
+      app: "creator",
+      generation: this.generation,
+      webContentsId: this.webContentsId,
+      url: safeUrl(wc.getURL()),
+      title: wc.getTitle(),
+      bounds: { ...this.browser.bounds },
+      nativeBounds: this.browser.view.getBounds(),
+      zoom: wc.getZoomFactor(),
+      visible: this.browser.visible,
+      isDestroyed: wc.isDestroyed(),
+      isFocused: wc.isFocused(),
+      shellFocused: this.browser.window.webContents.isFocused(),
+      partition: this.getPartition(),
+      sessionLabel: this.getSessionLabel(),
+      sessionExpiresAt: new Date(this.security.expiresAt).toISOString(),
+      inputFocus: this.browser.inputFocus(),
+    };
+  }
+
+  async screenshot(browserId = BROWSER_ID, generation?: number, includeShellCompare = false) {
+    this.assertBrowser(browserId, generation);
+    const wc = this.requireLive();
+    this.security.assertUrlAllowed(wc.getURL());
+    this.browser.window.show();
+    this.browser.window.focus();
+    this.browser.view.setVisible(true);
+    wc.focus();
+    try {
+      await this.browser.prepareVisibleSurface();
+    } catch {
+      /* best-effort */
+    }
+
+    let buffer: Buffer | null = null;
+    let meta: {
+      id: string;
+      width: number;
+      height: number;
+      zoom: number;
+      url: string;
+      backend: string;
+      timestamp: string;
+    } | null = null;
+
+    try {
+      const capture = await this.browser.capture({ requireCanonical: false, light: true });
+      buffer = this.browser.captureBuffer(capture.id);
+      meta = {
+        id: capture.id,
+        width: capture.width,
+        height: capture.height,
+        zoom: capture.zoom,
+        url: safeUrl(capture.url),
+        backend: capture.backend,
+        timestamp: capture.timestamp,
+      };
+    } catch {
+      /* fall through */
+    }
+
+    if (!buffer || buffer.length < 100) {
+      if (typeof wc.invalidate === "function") wc.invalidate();
+      await Promise.race([
+        wc.executeJavaScript(
+          "new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))",
+          true,
+        ),
+        new Promise((r) => setTimeout(r, 500)),
+      ]).catch(() => undefined);
+      let image = await wc.capturePage(undefined, { stayHidden: true });
+      if (image.isEmpty()) image = await wc.capturePage();
+      buffer = image.toPNG();
+      meta = {
+        id: randomUUID(),
+        width: this.browser.bounds.width,
+        height: this.browser.bounds.height,
+        zoom: wc.getZoomFactor(),
+        url: safeUrl(wc.getURL()),
+        backend: "webContents.capturePage",
+        timestamp: new Date().toISOString(),
+      };
+    }
+
+    if (!buffer || buffer.length < 100 || !meta) {
+      throw Object.assign(new Error("Embedded screenshot empty after capture fallbacks."), {
+        code: "SCREENSHOT_EMPTY",
+      });
+    }
+
+    const result: Record<string, unknown> = {
+      id: meta.id,
+      browserId: BROWSER_ID,
+      generation: this.generation,
+      webContentsId: this.webContentsId,
+      target: "embedded",
+      width: meta.width,
+      height: meta.height,
+      zoom: meta.zoom,
+      url: meta.url,
+      mimeType: "image/png",
+      pngBase64: buffer.toString("base64"),
+      bytes: buffer.length,
+      backend: meta.backend,
+      timestamp: meta.timestamp,
+      bounds: { ...this.browser.bounds },
+    };
+    if (includeShellCompare && !this.browser.window.isDestroyed()) {
+      const shell = await this.browser.window.capturePage();
+      const shellPng = shell.toPNG();
+      result.shellCompare = {
+        target: "shell",
+        bytes: shellPng.length,
+        pngBase64: shellPng.toString("base64"),
+      };
+    }
+    await this.security.audit("browser_screenshot", {
+      browserId,
+      bytes: Number(result.bytes || 0),
+      url: safeUrl(wc.getURL()),
+      generation: this.generation,
+    });
+    return result;
+  }
+
+  async click(
+    browserId: string,
+    x: number,
+    y: number,
+    imageWidth: number,
+    imageHeight: number,
+    generation?: number,
+  ) {
+    this.assertBrowser(browserId, generation);
+    const wc = this.requireLive();
+    this.security.assertUrlAllowed(wc.getURL());
+    // Screenshot pixels → viewport DIP, then BrowserCore.click (image space ≡ bounds DIP).
+    const mapped = {
+      x: Math.floor((x * this.browser.bounds.width) / imageWidth),
+      y: Math.floor((y * this.browser.bounds.height) / imageHeight),
+    };
+    this.browser.click(mapped.x, mapped.y);
+    await this.security.audit("browser_click", { browserId, x, y, mapped, generation: this.generation });
+    return { ok: true, mapped, generation: this.generation };
+  }
+
+  async type(browserId: string, text: string, generation?: number) {
+    this.assertBrowser(browserId, generation);
+    if (!text || text.length > 2000) {
+      throw Object.assign(new Error("Text must be 1..2000 chars for QA bridge."), {
+        code: "BAD_ARGS",
+      });
+    }
+    const wc = this.requireLive();
+    this.security.assertUrlAllowed(wc.getURL());
+    let method: "keyboard" | "sendInputEvent" = "keyboard";
+    try {
+      // Prefer BrowserCore typeOnly when focus route is ready.
+      await this.browser.typeOnly(text, "keyboard");
+    } catch {
+      // QA fallback: char events to the embedded WebContents only (no OS clipboard).
+      method = "sendInputEvent";
+      wc.focus();
+      for (const ch of text) {
+        wc.sendInputEvent({ type: "char", keyCode: ch });
+      }
+    }
+    await this.security.audit("browser_type", {
+      browserId,
+      chars: text.length,
+      method,
+      generation: this.generation,
+    });
+    return { ok: true, chars: text.length, method, generation: this.generation };
+  }
+
+  async scroll(
+    browserId: string,
+    deltaY: number,
+    point: { x?: number; y?: number } | undefined,
+    generation?: number,
+  ) {
+    this.assertBrowser(browserId, generation);
+    const wc = this.requireLive();
+    this.security.assertUrlAllowed(wc.getURL());
+    this.browser.scroll(deltaY, point?.x != null && point?.y != null ? { x: point.x, y: point.y } : undefined, {
+      requireFocus: false,
+    });
+    await this.security.audit("browser_scroll", {
+      browserId,
+      deltaY,
+      generation: this.generation,
+    });
+    return { ok: true, deltaY, generation: this.generation };
+  }
+
+  async pressKey(browserId: string, key: string, modifiers: string[] = [], generation?: number) {
+    this.assertBrowser(browserId, generation);
+    if (!ALLOWED_KEYS.has(key)) {
+      throw Object.assign(new Error(`Key not allowlisted: ${key}`), { code: "KEY_DENIED" });
+    }
+    const wc = this.requireLive();
+    this.security.assertUrlAllowed(wc.getURL());
+    const mods = modifiers.filter((m) => ["shift", "control", "alt"].includes(m));
+    wc.focus();
+    wc.sendInputEvent({ type: "keyDown", keyCode: key, modifiers: mods as Array<"shift" | "control" | "alt"> });
+    wc.sendInputEvent({ type: "keyUp", keyCode: key, modifiers: mods as Array<"shift" | "control" | "alt"> });
+    await this.security.audit("browser_press_key", { browserId, key, modifiers: mods, generation: this.generation });
+    return { ok: true, key, modifiers: mods, generation: this.generation };
+  }
+
+  async wait(browserId: string, ms = 250, generation?: number) {
+    this.assertBrowser(browserId, generation);
+    const waitMs = Math.min(Math.max(Number(ms) || 0, 0), 5000);
+    await new Promise((r) => setTimeout(r, waitMs));
+    await this.security.audit("browser_wait", { browserId, ms: waitMs, generation: this.generation });
+    return { ok: true, waitedMs: waitMs, state: this.getState(browserId, this.generation) };
+  }
+
+  /** Restricted fixture probe — allowlisted pages only; not a general eval tool. */
+  async fixtureProbe(browserId = BROWSER_ID, generation?: number) {
+    this.assertBrowser(browserId, generation);
+    const wc = this.requireLive();
+    this.security.assertUrlAllowed(wc.getURL());
+    const probe = await wc.executeJavaScript(
+      `(() => {
+        const draft = document.getElementById('draft');
+        const composer = document.getElementById('composer');
+        const marker = document.getElementById('marker');
+        const name = document.getElementById('name');
+        const rectOf = (el) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return {
+            x: Math.round(r.left + r.width / 2),
+            y: Math.round(r.top + r.height / 2),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+          };
+        };
+        return {
+          markerText: marker ? marker.textContent : null,
+          nameValue: name && 'value' in name ? name.value : null,
+          draftValue: draft && 'value' in draft ? draft.value : (draft ? draft.innerText : null),
+          scrollY: Math.round(window.scrollY),
+          focused: document.activeElement ? document.activeElement.id : null,
+          draftRect: rectOf(draft),
+          nameRect: rectOf(name),
+          composerRect: rectOf(composer),
+          title: document.title || null,
+        };
+      })()`,
+      true,
+    );
+    return { ...probe, generation: this.generation, webContentsId: this.webContentsId };
+  }
+
+  private assertBrowser(browserId: string, generation?: number) {
+    this.security.assertFreshSession();
+    if (browserId !== BROWSER_ID) {
+      throw Object.assign(new Error(`Unknown browserId: ${browserId}`), {
+        code: "UNKNOWN_BROWSER",
+      });
+    }
+    if (generation != null && Number(generation) !== this.generation) {
+      throw Object.assign(
+        new Error(`Stale browser generation ${generation}; current=${this.generation}`),
+        { code: "STALE_BROWSER" },
+      );
+    }
+    const wc = this.browser.view.webContents;
+    if (wc.isDestroyed() || wc.id !== this.webContentsId) {
+      throw Object.assign(new Error("Browser WebContents replaced or destroyed."), {
+        code: "STALE_BROWSER",
+      });
+    }
+  }
+
+  private requireLive() {
+    const wc = this.browser.view.webContents;
+    if (wc.isDestroyed()) {
+      throw Object.assign(new Error("Embedded browser is not available."), {
+        code: "BROWSER_GONE",
+      });
+    }
+    return wc;
+  }
+}
+
+function safeUrl(raw: string) {
+  try {
+    const u = new URL(raw);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return "";
+  }
+}
+
+export function newCaptureId() {
+  return randomUUID();
+}

@@ -64,6 +64,7 @@ import {
 import { type PlayAllBeginResult } from "../shared/play-all-preflight.js";
 import { Runtime } from "./runtime.js";
 import { startFixture } from "./fixture.js";
+import { startCreatorEmbeddedBrowserMcp } from "./qa/embedded-browser-mcp/index.js";
 import { localOcr } from "./ocr.js";
 import { inspectUploadFiles, validateUploadFiles, IMAGE_EXTENSIONS } from "./upload-files.js";
 import {
@@ -511,6 +512,23 @@ async function boot() {
     evidenceDir,
     browserSessions.get(activeSessionId).partition,
   );
+  let qaBrowserMcp: Awaited<ReturnType<typeof startCreatorEmbeddedBrowserMcp>> = null;
+  try {
+    qaBrowserMcp = await startCreatorEmbeddedBrowserMcp({
+      browser,
+      getPartition: () => browserSessions.get(activeSessionId).partition,
+      getSessionLabel: () => activeSessionId,
+      runtimeDir: path.join(dataPath, "qa-embedded-browser-mcp"),
+    });
+    if (qaBrowserMcp) {
+      console.log(
+        `[QA_BROWSER_MCP] listening ${qaBrowserMcp.listener.qaCallUrl} fingerprint=${process.env.RPA_EMBEDDED_BROWSER_MCP_TOKEN ? "env" : "ephemeral"}`,
+      );
+    }
+  } catch (error) {
+    logMainError(runDir, "qa-embedded-browser-mcp-start", error);
+    qaBrowserMcp = null;
+  }
   const scrollCapture = new CollectorScrollCaptureController(browser, assetDir);
   const overlays = new CreatorOverlays(
     window,
@@ -3949,19 +3967,26 @@ async function boot() {
     } catch {
       /* ignore */
     }
-    void browser
-      .flush()
-      .catch(console.error)
-      .finally(() => {
-        overlays?.close();
-        browser.close();
-        fixture.close();
-        store.close();
-        void localOcr.close().finally(() => {
-          window.destroy();
-          app.quit();
-        });
+    void (async () => {
+      try {
+        if (qaBrowserMcp) await qaBrowserMcp.stop();
+      } catch (error) {
+        logMainError(runDir, "qa-embedded-browser-mcp-stop", error);
+      }
+      try {
+        await browser.flush();
+      } catch (error) {
+        console.error(error);
+      }
+      overlays?.close();
+      browser.close();
+      fixture.close();
+      store.close();
+      void localOcr.close().finally(() => {
+        window.destroy();
+        app.quit();
       });
+    })();
   });
   const publishUrl = () => {
     if (!window.webContents.isDestroyed())
@@ -3971,6 +3996,11 @@ async function boot() {
       );
   };
   browser.onViewCreated(wc => {
+    try {
+      qaBrowserMcp?.host.onViewCreated();
+    } catch {
+      /* ignore */
+    }
     let pendingSuccess = false;
     let successfulDocument = false;
     const current = () => !closing && wc === browser.view.webContents;
@@ -4016,8 +4046,10 @@ async function boot() {
     if (postDetailBrowserCheck || engagementCaptureCheck || creatorWorkspaceRestoreCheck || e20Harness || e23Harness) {
       // Isolated layout/engagement/E20 smoke: stay on local fixture — never block on Meta/network.
       await browser.navigate(fixture.url);
-    } else if (selfTest || initialSession.lastUrl || initialSession.isDefault)
-      await browser.navigate(selfTest ? fixture.url : initialSession.lastUrl || fixture.url);
+    } else if (qaBrowserMcp || selfTest || initialSession.lastUrl || initialSession.isDefault)
+      await browser.navigate(
+        qaBrowserMcp || selfTest ? fixture.url : initialSession.lastUrl || fixture.url,
+      );
     else await browser.view.webContents.loadURL("about:blank");
   } catch (error) {
     sessionError = "Chưa tải được URL đã lưu. Bạn có thể nhập URL khác trong Creator.";

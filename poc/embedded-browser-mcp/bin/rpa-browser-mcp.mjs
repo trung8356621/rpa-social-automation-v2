@@ -110,9 +110,17 @@ async function main() {
       throw err;
     }
 
-    const browserId = opts["browser-id"] || "embedded-0";
+    // Default browser id depends on app; allow override.
+    const browserId =
+      opts["browser-id"] ||
+      (runtime.app === "creator"
+        ? "creator-embedded"
+        : runtime.app === "client"
+          ? "client-embedded"
+          : "embedded-0");
     let args = { browserId };
     let data;
+    if (opts.generation != null) args.generation = num(opts.generation, "generation");
 
     switch (command) {
       case "list":
@@ -123,6 +131,7 @@ async function main() {
       case "wait":
         args = {
           browserId,
+          ...(args.generation != null ? { generation: args.generation } : {}),
           ...(command === "wait" ? { ms: opts.ms != null ? num(opts.ms, "ms") : 250 } : {}),
         };
         data = await qaCall(runtime, tool, args);
