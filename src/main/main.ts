@@ -4541,6 +4541,12 @@ async function boot() {
       if (e23PublishVariant !== "text" && mediaFiles.length === 0) {
         throw new Error(`E23 creator ${e23PublishVariant} publish: missing --e23-media files`);
       }
+      // Gallery provenance requires a real multi-file Test Lab execution (not Campaign-only).
+      if (e23PublishVariant === "images" && mediaFiles.length < 2) {
+        throw new Error(
+          `E23 creator images publish: gallery demo requires ≥2 media files (got ${mediaFiles.length})`,
+        );
+      }
       for (const f of mediaFiles) {
         if (!existsSync(f)) throw new Error(`E23 media file missing: ${f}`);
       }
@@ -4764,7 +4770,10 @@ async function boot() {
           y: Math.round(mediaCap.roi.y + mediaCap.roi.height / 2),
         };
         await browser.uploadFiles(mediaFiles, () => browser.click(mediaClick.x, mediaClick.y));
-        await new Promise((r) => setTimeout(r, 800));
+        // Multi-image thumbnails reflow the sticky Publish row; wait for preview settle
+        // before capturing the Publish crop used by Test Lab.
+        const mediaSettleMs = e23PublishVariant === "images" ? 2_500 : 900;
+        await new Promise((r) => setTimeout(r, mediaSettleMs));
         await browser.view.webContents.executeJavaScript(
           `(() => {
             const d = document.querySelector('dialog[aria-label="Create post"]');
@@ -4773,11 +4782,11 @@ async function boot() {
             const buttons = Array.from((d || document).querySelectorAll('button'));
             const el = buttons.find((b) => (b.textContent || '').trim() === 'Publish');
             if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-            return true;
+            return el ? el.getBoundingClientRect().toJSON() : null;
           })()`,
           true,
         );
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 400));
       }
       let publishCap = await captureDomTarget(publishSel, "publish-post");
       log("captured-composer", { editor: editorCap.roi, publish: publishCap.roi, marker, media: mediaCap?.roi ?? null });
@@ -4906,6 +4915,15 @@ async function boot() {
           target: { asset: mediaCap.asset, roi: mediaCap.roi, environment: env, matchTo: "none" },
         });
         mediaSteps.push({ id: stepMediaUpload.id, version: stepMediaUpload.version });
+        if (e23PublishVariant === "images") {
+          // Let dual-image previews settle so Publish crop matches authoring capture.
+          const stepMediaSettle = store.saveStep("Settle media previews", {
+            action: "SLEEP",
+            sleepMs: 2500,
+            timeoutMs: 5000,
+          });
+          mediaSteps.push({ id: stepMediaSettle.id, version: stepMediaSettle.version });
+        }
       }
       const stepScroll = store.saveStep("Reveal publish actions", {
         action: "SCROLL",
@@ -4920,7 +4938,8 @@ async function boot() {
         target: { asset: publishCap.asset, roi: publishCap.roi, environment: env, matchTo: "none" },
       });
       const authored = store.flows().find((f) => f.id === flow.id);
-      const minSteps = e23PublishVariant === "text" ? 4 : 5;
+      const minSteps =
+        e23PublishVariant === "text" ? 4 : e23PublishVariant === "images" ? 6 : 5;
       if (!authored || authored.steps.length < minSteps) throw new Error("steps not attached to flow");
       Object.assign(createCap, createCapFresh);
 
@@ -4990,16 +5009,40 @@ async function boot() {
             const link = a.querySelector('a[aria-label="Post permalink"]');
             const href = link ? link.getAttribute('href') : null;
             const author = (a.querySelector('.identity strong') || a.querySelector('.identity a.post-link') || {}).textContent || null;
-            return { postId: id, href, author, textSnippet: text.slice(0, 120) };
+            const alts = Array.from(a.querySelectorAll('.attachments img, .published-part img'))
+              .map((el) => (el.getAttribute('alt') || '').trim())
+              .filter(Boolean);
+            return { postId: id, href, author, textSnippet: text.slice(0, 120), mediaAlts: alts };
           }
           return null;
         })()`,
         true,
-      )) as { postId: string; href: string | null; author: string | null; textSnippet: string } | null;
+      )) as {
+        postId: string;
+        href: string | null;
+        author: string | null;
+        textSnippet: string;
+        mediaAlts?: string[];
+      } | null;
       if (!postProbe?.postId) {
         throw new Error(`Creator Test Lab did not create Sandbox post for marker=${marker}`);
       }
-      log("post-verified", postProbe);
+      if (e23PublishVariant !== "text") {
+        const wantNames = mediaFiles.map((f) => path.basename(f));
+        const alts = postProbe.mediaAlts || [];
+        const missing = wantNames.filter((n) => !alts.some((a) => a === n || a.includes(n)));
+        if (missing.length) {
+          throw new Error(
+            `Creator Test Lab post missing media alts: want=${wantNames.join(",")} got=${alts.join(",") || "(none)"}`,
+          );
+        }
+      }
+      if (e23PublishVariant === "images" && (postProbe.mediaAlts || []).length < 2) {
+        throw new Error(
+          `Gallery Test Lab post must show ≥2 attachments (got ${(postProbe.mediaAlts || []).join(",") || "(none)"})`,
+        );
+      }
+      log("post-verified", { ...postProbe, authoringMediaCount: mediaFiles.length });
 
       const publishVersion = "1";
       const demoAttached = await promoteDemo(testCase.id, result.runId, true, publishVersion);
