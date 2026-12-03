@@ -16,6 +16,7 @@ import { StepList } from "./step-list";
 import { TargetModal } from "./target-modal";
 import { UiPopover } from "./ui-popover";
 import { NetworkSettings } from "./network-settings";
+import { QaBridgeSettings } from "./qa-bridge-settings";
 import { CompletionSoundSettings } from "./completion-sound-settings";
 import { AppNavigation, ScenariosPage } from "./app-shell";
 import { BrowserSessionsPage, SessionSelector } from "./browser-sessions";
@@ -1876,6 +1877,14 @@ function Creator() {
           }}
         />
         <NetworkSettings state={state} locked={navigationLocked} update={async command => setState(await invoke<State>(command))} />
+        <QaBridgeSettings expiresAt={state?.qaBridgeExpiresAt ?? null} update={async enabled => {
+          try {
+            setState(await invoke<State>({ type: "setQaBridgeEnabled", enabled }));
+          } catch (error) {
+            setState(await invoke<State>({ type: "state" }));
+            throw error;
+          }
+        }} />
         <CompletionSoundSettings />
       </section>}
       {shell && !creatorVisible && pageError && <p className="app-page-error" role="alert">{pageError}</p>}

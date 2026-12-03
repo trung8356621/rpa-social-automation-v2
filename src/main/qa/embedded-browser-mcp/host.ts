@@ -48,14 +48,14 @@ export class CreatorEmbeddedBrowserMcpHost {
     this.bindCurrentView();
   }
 
-  /** Call from BrowserCore.onViewCreated — bumps generation so stale IDs fail closed. */
-  onViewCreated() {
+  /** Bind only after BrowserCore and Creator have committed the active view and session. */
+  onViewActivated() {
     this.generation += 1;
     this.bindCurrentView();
     void this.security.audit("view.replaced", {
       generation: this.generation,
       webContentsId: this.webContentsId,
-    });
+    }).catch(console.error);
   }
 
   private bindCurrentView() {
@@ -100,6 +100,7 @@ export class CreatorEmbeddedBrowserMcpHost {
       nativeBounds: this.browser.view.getBounds(),
       zoom: wc.getZoomFactor(),
       visible: this.browser.visible,
+      nativeVisible: this.browser.view.getVisible(),
       isDestroyed: wc.isDestroyed(),
       isFocused: wc.isFocused(),
       shellFocused: this.browser.window.webContents.isFocused(),
@@ -114,14 +115,11 @@ export class CreatorEmbeddedBrowserMcpHost {
     this.assertBrowser(browserId, generation);
     const wc = this.requireLive();
     this.security.assertUrlAllowed(wc.getURL());
-    this.browser.window.show();
-    this.browser.window.focus();
-    this.browser.view.setVisible(true);
-    wc.focus();
-    try {
-      await this.browser.prepareVisibleSurface();
-    } catch {
-      /* best-effort */
+    if (this.browser.view.getVisible()) {
+      this.browser.window.show();
+      this.browser.window.focus();
+      wc.focus();
+      await this.browser.prepareVisibleSurface().catch(() => undefined);
     }
 
     let buffer: Buffer | null = null;
@@ -161,7 +159,7 @@ export class CreatorEmbeddedBrowserMcpHost {
         new Promise((r) => setTimeout(r, 500)),
       ]).catch(() => undefined);
       let image = await wc.capturePage(undefined, { stayHidden: true });
-      if (image.isEmpty()) image = await wc.capturePage();
+      if (image.isEmpty() && this.browser.view.getVisible()) image = await wc.capturePage();
       buffer = image.toPNG();
       meta = {
         id: randomUUID(),

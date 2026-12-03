@@ -37,6 +37,7 @@ export async function listenCreatorQaBridge(options: {
       }
       if (req.method === "POST" && req.url === "/qa/call") {
         const body = await readJsonBody(req);
+        security.assertFreshSession();
         const result = await dispatchQaCall(host, body || {});
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: true, data: result }));
@@ -78,17 +79,22 @@ export async function listenCreatorQaBridge(options: {
   });
 
   await new Promise<void>((resolve, reject) => {
-    httpServer.listen(port, "127.0.0.1", (err?: Error) => (err ? reject(err) : resolve()));
+    httpServer.once("error", reject);
+    httpServer.listen(port, "127.0.0.1", () => {
+      httpServer.removeListener("error", reject);
+      resolve();
+    });
   });
-  await security.audit("mcp.listen", { host: "127.0.0.1", port, path: "/qa/call" });
-
   return {
     url: `http://127.0.0.1:${port}/mcp`,
     healthUrl: `http://127.0.0.1:${port}/health`,
     qaCallUrl: `http://127.0.0.1:${port}/qa/call`,
     port,
     close: async () => {
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections();
+      });
     },
   };
 }

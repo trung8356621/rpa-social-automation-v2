@@ -14,6 +14,7 @@ export type CreatorQaBridgeHandle = {
   listener: QaBridgeListener;
   runtimePath: string;
   discoveryPath: string;
+  expiresAt: number;
   stop: () => Promise<void>;
 };
 
@@ -31,20 +32,18 @@ export async function startCreatorEmbeddedBrowserMcp(options: {
   getSessionLabel: () => string;
   tabApi: CreatorQaTabApi;
   runtimeDir: string;
-}): Promise<CreatorQaBridgeHandle | null> {
-  if (process.env.RPA_EMBEDDED_BROWSER_MCP !== "1") {
-    return null;
-  }
-
+  runtimeOptIn?: boolean;
+}): Promise<CreatorQaBridgeHandle> {
   const port = Number(process.env.RPA_EMBEDDED_BROWSER_MCP_PORT || 18081);
   const ttlMs = Number(process.env.RPA_EMBEDDED_BROWSER_MCP_TTL_MS || 30 * 60 * 1000);
-  const token = process.env.RPA_EMBEDDED_BROWSER_MCP_TOKEN || newBridgeToken();
+  const token = (!options.runtimeOptIn && process.env.RPA_EMBEDDED_BROWSER_MCP_TOKEN) || newBridgeToken();
   const allowlist = String(
     process.env.RPA_EMBEDDED_BROWSER_MCP_ALLOWLIST || "http://127.0.0.1,http://localhost",
   )
     .split(",")
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter((entry) => !options.runtimeOptIn || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/?$/i.test(entry));
 
   await mkdir(options.runtimeDir, { recursive: true });
   const auditPath = path.join(options.runtimeDir, "audit.ndjson");
@@ -65,80 +64,79 @@ export async function startCreatorEmbeddedBrowserMcp(options: {
     options.tabApi,
   );
   const listener = await listenCreatorQaBridge({ host, security, port });
-
-  const runtime = {
-    ok: true,
-    bridge: "creator-embedded-browser-mcp",
-    app: "creator",
-    instanceId: "creator-default",
-    pid: process.pid,
-    mcpUrl: listener.url,
-    healthUrl: listener.healthUrl,
-    qaCallUrl: listener.qaCallUrl,
-    port: listener.port,
-    sessionId: security.sessionId,
-    expiresAt: new Date(security.expiresAt).toISOString(),
-    tokenFingerprint: security.tokenFingerprint,
-    token,
-    allowlist,
-    note: "QA-only Creator bridge. Loopback. Default OFF. Token never for evidence dumps.",
-  };
-  await writeFile(runtimePath, JSON.stringify(runtime, null, 2), "utf8");
-
   const discoveryDir = qaBridgeDiscoveryDir();
-  await mkdir(discoveryDir, { recursive: true });
   const discoveryPath = path.join(discoveryDir, `creator-${process.pid}.json`);
-  // Discovery file: no raw token
-  await writeFile(
-    discoveryPath,
-    JSON.stringify(
-      {
-        ok: true,
-        app: "creator",
-        instanceId: "creator-default",
-        pid: process.pid,
-        port: listener.port,
-        healthUrl: listener.healthUrl,
-        qaCallUrl: listener.qaCallUrl,
-        runtimePath,
-        sessionId: security.sessionId,
-        expiresAt: runtime.expiresAt,
-        tokenFingerprint: security.tokenFingerprint,
-        updatedAt: new Date().toISOString(),
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
-
-  await security.audit("bridge.start", {
-    port: listener.port,
-    runtimePath,
-    discoveryPath,
-  });
-
-  let stopped = false;
-  const stop = async () => {
-    if (stopped) return;
-    stopped = true;
-    try {
+  let stopping: Promise<void> | undefined;
+  const stop = () => {
+    security.revoke();
+    return stopping ??= (async () => {
       await listener.close();
-    } catch {
-      /* ignore */
-    }
-    try {
-      await unlink(runtimePath);
-    } catch {
-      /* ignore */
-    }
-    try {
-      await unlink(discoveryPath);
-    } catch {
-      /* ignore */
-    }
-    await security.audit("bridge.stop", {});
+      await Promise.all([runtimePath, discoveryPath].map(async (file) => {
+        try {
+          await unlink(file);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }));
+      await security.audit("bridge.stop");
+    })();
   };
 
-  return { host, listener, runtimePath, discoveryPath, stop };
+  try {
+    await security.audit("mcp.listen", { host: "127.0.0.1", port, path: "/qa/call" });
+    const runtime = {
+      ok: true,
+      bridge: "creator-embedded-browser-mcp",
+      app: "creator",
+      instanceId: "creator-default",
+      pid: process.pid,
+      mcpUrl: listener.url,
+      healthUrl: listener.healthUrl,
+      qaCallUrl: listener.qaCallUrl,
+      port: listener.port,
+      sessionId: security.sessionId,
+      expiresAt: new Date(security.expiresAt).toISOString(),
+      tokenFingerprint: security.tokenFingerprint,
+      token,
+      allowlist,
+      note: "QA-only Creator bridge. Loopback. Default OFF. Token never for evidence dumps.",
+    };
+    await writeFile(runtimePath, JSON.stringify(runtime, null, 2), "utf8");
+
+    await mkdir(discoveryDir, { recursive: true });
+    // Discovery file: no raw token
+    await writeFile(
+      discoveryPath,
+      JSON.stringify(
+        {
+          ok: true,
+          app: "creator",
+          instanceId: "creator-default",
+          pid: process.pid,
+          port: listener.port,
+          healthUrl: listener.healthUrl,
+          qaCallUrl: listener.qaCallUrl,
+          runtimePath,
+          sessionId: security.sessionId,
+          expiresAt: runtime.expiresAt,
+          tokenFingerprint: security.tokenFingerprint,
+          updatedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    await security.audit("bridge.start", {
+      port: listener.port,
+      runtimePath,
+      discoveryPath,
+    });
+
+    return { host, listener, runtimePath, discoveryPath, expiresAt: security.expiresAt, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
 }

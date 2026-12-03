@@ -526,23 +526,31 @@ async function boot() {
       throw new Error(`Tab API not ready for ${tabId}`);
     },
   };
-  let qaBrowserMcp: Awaited<ReturnType<typeof startCreatorEmbeddedBrowserMcp>> = null;
-  try {
-    qaBrowserMcp = await startCreatorEmbeddedBrowserMcp({
+  let qaBrowserMcp: Awaited<ReturnType<typeof startCreatorEmbeddedBrowserMcp>> | null = null;
+  let qaBridgeStartup: ReturnType<typeof startCreatorEmbeddedBrowserMcp> | undefined;
+  let qaBridgeTransition = false;
+  async function enableQaBridge(runtimeOptIn: boolean) {
+    qaBridgeStartup = startCreatorEmbeddedBrowserMcp({
       browser,
       getPartition: () => browserSessions.get(activeSessionId).partition,
       getSessionLabel: () => activeSessionId,
       tabApi: qaTabApi,
       runtimeDir: path.join(dataPath, "qa-embedded-browser-mcp"),
+      runtimeOptIn,
     });
-    if (qaBrowserMcp) {
-      console.log(
-        `[QA_BROWSER_MCP] listening ${qaBrowserMcp.listener.qaCallUrl} fingerprint=${process.env.RPA_EMBEDDED_BROWSER_MCP_TOKEN ? "env" : "ephemeral"}`,
-      );
+    try {
+      qaBrowserMcp = await qaBridgeStartup;
+      console.log(`[QA_BROWSER_MCP] listening ${qaBrowserMcp.listener.qaCallUrl}`);
+    } finally {
+      qaBridgeStartup = undefined;
     }
-  } catch (error) {
-    logMainError(runDir, "qa-embedded-browser-mcp-start", error);
-    qaBrowserMcp = null;
+  }
+  if (process.env.RPA_EMBEDDED_BROWSER_MCP === "1") {
+    try {
+      await enableQaBridge(false);
+    } catch (error) {
+      logMainError(runDir, "qa-embedded-browser-mcp-start", error);
+    }
   }
   const scrollCapture = new CollectorScrollCaptureController(browser, assetDir);
   const overlays = new CreatorOverlays(
@@ -782,6 +790,7 @@ async function boot() {
     appPage: overlays.page,
     sidebarCollapsed: overlays.sidebarCollapsed,
     networkSettings: store.networkSettings(),
+    qaBridgeExpiresAt: qaBrowserMcp?.expiresAt ?? null,
     flow: store.flow(),
     flows: store.flows(),
     steps: store.steps(),
@@ -872,6 +881,7 @@ async function boot() {
         : browser.view.webContents.getURL();
       await browser.switchPartition(target.partition);
       activeSessionId = id;
+      qaBrowserMcp?.host.onViewActivated();
       browserSessions.select(id);
       captures.clear();
       scrollCapture.cancelAll();
@@ -1038,7 +1048,7 @@ async function boot() {
       }
       // Prime compositor + focus after Start URL so position actions see a real viewport.
       {
-        browser.view.setVisible(true);
+        browser.setNativeVisibility(true);
         if (!browser.view.webContents.isDestroyed()) browser.view.webContents.focus();
         const surface = await browser.prepareVisibleSurface();
         const viewport = await browser.view.webContents.executeJavaScript(
@@ -1846,6 +1856,39 @@ async function boot() {
       case "setNetworkSettings":
         store.setNetworkSettings(command.settings);
         return state();
+      case "setQaBridgeEnabled": {
+        if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
+            overlays.page !== "settings" || typeof command.enabled !== "boolean")
+          throw new Error("QA Bridge chỉ được điều khiển từ Creator Settings.");
+        if (qaBridgeTransition || closing) throw new Error("QA Bridge đang chuyển trạng thái.");
+        qaBridgeTransition = true;
+        try {
+          if (command.enabled && (!qaBrowserMcp || qaBrowserMcp.expiresAt <= Date.now())) {
+            const confirmation = await dialog.showMessageBox(window, {
+              type: "question",
+              title: "QA Bridge",
+              message: "Bật QA Bridge cho phiên Creator hiện tại?",
+              detail: "Chỉ dành cho fixture loopback. Bridge cấp thông tin xác thực tạm thời.",
+              buttons: ["Hủy", "Bật QA Bridge"],
+              defaultId: 0,
+              cancelId: 0,
+            });
+            if (confirmation.response === 1 && !closing && overlays.page === "settings") {
+              const previous = qaBrowserMcp;
+              qaBrowserMcp = null;
+              await previous?.stop();
+              if (!closing) await enableQaBridge(true);
+            }
+          } else if (!command.enabled && qaBrowserMcp) {
+            const previous = qaBrowserMcp;
+            qaBrowserMcp = null;
+            await previous.stop();
+          }
+          return state();
+        } finally {
+          qaBridgeTransition = false;
+        }
+      }
       case "pointerReport":
         return pointerTrace.report();
       case "confirmWindowClose":
@@ -3066,7 +3109,7 @@ async function boot() {
         if (postDetailScanLock.isLocked) browser.setScanHoldVisible(true);
         // Force native view on — overlays.layout can leave view hidden while flag stays true.
         try {
-          browser.view.setVisible(true);
+          browser.setNativeVisibility(true);
         } catch {
           /* ignore */
         }
@@ -3090,7 +3133,7 @@ async function boot() {
         if (!windowVisible && !window.isMinimized()) {
           try {
             window.showInactive();
-            browser.view.setVisible(true);
+            browser.setNativeVisibility(true);
             postDetailScanLock.syncBounds();
             await new Promise((resolve) => setTimeout(resolve, 50));
             windowVisible = window.isVisible() && !window.isMinimized();
@@ -4034,7 +4077,8 @@ async function boot() {
     }
     void (async () => {
       try {
-        if (qaBrowserMcp) await qaBrowserMcp.stop();
+        const bridge = qaBrowserMcp ?? await qaBridgeStartup;
+        await bridge?.stop();
       } catch (error) {
         logMainError(runDir, "qa-embedded-browser-mcp-stop", error);
       }
@@ -4061,11 +4105,6 @@ async function boot() {
       );
   };
   browser.onViewCreated(wc => {
-    try {
-      qaBrowserMcp?.host.onViewCreated();
-    } catch {
-      /* ignore */
-    }
     let pendingSuccess = false;
     let successfulDocument = false;
     const current = () => !closing && wc === browser.view.webContents;
@@ -4306,7 +4345,7 @@ async function boot() {
       logGate("restored-creator");
       await browser.navigate(qaUrl);
       logGate("navigated", { url: browser.view.webContents.getURL() });
-      browser.view.setVisible(true);
+      browser.setNativeVisibility(true);
       browser.view.webContents.invalidate();
       browser.view.webContents.focus();
       const viewport = await browser.view.webContents.executeJavaScript(
@@ -4661,7 +4700,7 @@ async function boot() {
       browser.setVisible(true);
       layoutAndSyncScanLock();
       await browser.navigate(groupUrl);
-      browser.view.setVisible(true);
+      browser.setNativeVisibility(true);
       browser.view.webContents.invalidate();
       browser.view.webContents.focus();
       await browser.view.webContents.executeJavaScript(

@@ -42,11 +42,11 @@ test("C2.6 In-flight extend cannot overwrite committed ROI after pointer release
 
 test("C2.6 Hidden surface capture wakes visibility safely or uses stayHidden and never hangs CDP", () => {
   const browser = readFileSync(resolve("src/main/browser-core.ts"), "utf8");
-  // When visible is false, view is woken temporarily so Chromium compositor generates frames
+  // Wake the compositor only on a host page and restore the current view after capture.
   assert.match(browser, /const wasHidden = !this\.visible;/);
-  assert.match(browser, /if \(wasHidden\)/);
-  assert.match(browser, /this\.view\.setVisible\(true\)/);
-  assert.match(browser, /this\.view\.setVisible\(false\)/);
+  assert.match(browser, /if \(wasHidden\) \{[\s\S]*?this\.setNativeVisibility\(true\)/);
+  assert.match(browser, /this\.view\.setVisible\(visible && this\.canHostNativeView\(\)\)/);
+  assert.match(browser, /if \(wasHidden && wc === this\.view\.webContents\) \{\s*this\.setNativeVisibility\(this\.visible\)/);
   assert.match(browser, /wc\.capturePage\(undefined, \{ stayHidden: true \}\)/);
   // prepareSurfaceCapture must return fast without hanging loop
   assert.match(browser, /prepareSurfaceCapture/);

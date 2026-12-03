@@ -109,6 +109,7 @@ export class BrowserCore {
    * collector host briefly goes inactive (root cause of false WHEEL_BLOCKED_NOT_VISIBLE).
    */
   private scanHoldVisible = false;
+  private canHostNativeView = () => true;
   private inputRoute: "browser" | "editor" | "unknown" = "unknown";
 
   setUserInputLocked(locked: boolean) {
@@ -123,7 +124,7 @@ export class BrowserCore {
     this.scanHoldVisible = Boolean(hold);
     if (this.scanHoldVisible) {
       this.visible = true;
-      this.view.setVisible(true);
+      this.setNativeVisibility(true);
     }
   }
 
@@ -262,7 +263,7 @@ export class BrowserCore {
     try { this.window.contentView.addChildView(next, Math.max(0, index)); }
     catch (error) {
       this.window.contentView.addChildView(previous, Math.max(0, index));
-      previous.setVisible(this.visible);
+      this.setNativeVisibility(this.visible);
       if (!reused) next.webContents.close();
       else this.parkedViews.set(partition, next);
       throw error;
@@ -277,7 +278,7 @@ export class BrowserCore {
     this.inputRoute = "unknown";
     this.captures.clear();
     this.preparedVisibleSurfaceKey = "";
-    next.setVisible(this.visible);
+    this.setNativeVisibility(this.visible);
     this.cdpSession.bindWebContents(this.view.webContents);
   }
 
@@ -315,6 +316,14 @@ export class BrowserCore {
     this.cropOverlayActive = Boolean(active);
   }
 
+  setNativeViewHost(canHost: () => boolean) {
+    this.canHostNativeView = canHost;
+  }
+
+  setNativeVisibility(visible: boolean) {
+    this.view.setVisible(visible && this.canHostNativeView());
+  }
+
   setVisible(visible: boolean) {
     // Auto Scan owns BrowserCore visibility until its input lock is released.
     // A delayed collector-host cleanup must not hide the native view mid-run.
@@ -322,7 +331,7 @@ export class BrowserCore {
     this.visible = visible;
     // Restoring the live browser always ends crop/freeze overlay ownership.
     if (visible) this.cropOverlayActive = false;
-    this.view.setVisible(visible);
+    this.setNativeVisibility(visible);
     if (visible && !this.view.webContents.isDestroyed()) this.view.webContents.invalidate();
   }
 
@@ -340,7 +349,7 @@ export class BrowserCore {
       wc.invalidate();
       return { ok: true, attempts: 0 };
     }
-    this.view.setVisible(true);
+    this.setNativeVisibility(true);
     wc.invalidate();
     let lastError = "EMPTY_SURFACE_FRAME";
     const captureOnce = async (stayHidden: boolean) => {
@@ -428,7 +437,7 @@ export class BrowserCore {
     if (wasHidden) {
       // Temporarily wake WebContentsView visibility so Chromium compositor generates
       // the display surface frame for the scrolled content without stalling.
-      this.view.setVisible(true);
+      this.setNativeVisibility(true);
     }
     let raw: Buffer;
     const resumeCaptureGuard = this.captureGuard ? await this.captureGuard() : null;
@@ -444,8 +453,8 @@ export class BrowserCore {
       if (resumeCaptureGuard) {
         try { await resumeCaptureGuard(); } catch { /* ignore */ }
       }
-      if (wasHidden) {
-        this.view.setVisible(false);
+      if (wasHidden && wc === this.view.webContents) {
+        this.setNativeVisibility(this.visible);
       }
     }
     if (!raw.length) throw new Error("Browser trả về ảnh rỗng.");

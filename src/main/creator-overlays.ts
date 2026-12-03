@@ -43,6 +43,13 @@ export class CreatorOverlays {
     this.debug.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     this.debug.webContents.on("will-navigate", (e) => e.preventDefault());
     // Debug is retained only as a detached compatibility surface.
+    this.browser.setNativeViewHost(() =>
+      (this.browser.isScanHoldVisible && isCollectorBrowserHostPage(this.page)) ||
+      shouldShowBrowserForPage({
+        page: this.page,
+        browserVisible: true,
+        collectorHostActive: Boolean(this.collectorHost?.active),
+      }));
     this.layout();
   }
   get views() {
@@ -83,23 +90,13 @@ export class CreatorOverlays {
       browserBounds.x = Math.max(0, browserBounds.x);
       browserBounds.y = Math.max(0, browserBounds.y);
     }
-    const hostVisibleInWindow = true;
     Object.assign(this.browser.bounds, browserBounds);
-    if (!sameRect(this.lastBrowserBounds, browserBounds)) {
+    if (!sameRect(this.lastBrowserBounds, browserBounds) ||
+        !sameRect(this.browser.view.getBounds(), browserBounds)) {
       this.lastBrowserBounds = { ...browserBounds };
       this.browser.view.setBounds(browserBounds);
     }
-    const show =
-      this.browser.isScanHoldVisible ||
-      (hostVisibleInWindow &&
-        shouldShowBrowserForPage({
-          page: this.page,
-          browserVisible: this.browser.visible,
-          collectorHostActive: Boolean(this.collectorHost?.active),
-        }));
-    // Always enforce native view visibility in layout() because BrowserCore.setVisible /
-    // prepareVisibleSurface can mutate view visibility directly between layout() passes.
-    this.browser.view.setVisible(show);
+    this.browser.setNativeVisibility(this.browser.isScanHoldVisible || this.browser.visible);
     // Legacy diagnostics can inspect bounds, but no Debug surface is attached.
     this.debug.setBounds(bounds.debug);
     this.debug.setVisible(false);

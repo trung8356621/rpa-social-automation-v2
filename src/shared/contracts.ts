@@ -391,6 +391,7 @@ export type State = {
   appPage?: AppPage;
   sidebarCollapsed?: boolean;
   networkSettings?: NetworkSettings;
+  qaBridgeExpiresAt?: number | null;
   flow: Flow | null;
   flows: Flow[];
   steps: Step[];
@@ -487,6 +488,7 @@ export type Command =
   | { type: "appPage"; page: AppPage }
   | { type: "appSidebar"; collapsed: boolean }
   | { type: "setNetworkSettings"; settings: NetworkSettings }
+  | { type: "setQaBridgeEnabled"; enabled: boolean }
   | { type: "confirmWindowClose" }
   | { type: "state" }
   | { type: "workspaceScroll"; left: number; top: number }
