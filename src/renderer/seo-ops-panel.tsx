@@ -94,13 +94,7 @@ export function SeoOpsAuthPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialSession?.error || "");
 
-  const refresh = useCallback(async (): Promise<SeoOpsSessionState> => {
-    const next = await invoke<SeoOpsSessionState>({ type: "seoOpsGetSession" });
-    setSession(next);
-    setBaseUrl(next.baseUrl);
-    if (next.error) setError(next.error);
-    return next;
-  }, [invoke]);
+  const refresh = () => invoke<SeoOpsSessionState>({ type: "seoOpsGetSession" });
 
   useEffect(() => {
     if (!initialSession) return;
@@ -109,17 +103,16 @@ export function SeoOpsAuthPanel({
     if (initialSession.error) setError(initialSession.error);
   }, [initialSession]);
 
-  useEffect(() => {
-    void refresh().catch((e) => setError(mapSeoOpsAuthError(String((e as Error).message || e))));
-  }, [refresh]);
-
-  async function run(work: () => Promise<unknown>, isLogin = false) {
+  // The shell validates on page entry. Only user actions request another session here.
+  async function run(work: () => Promise<SeoOpsSessionState>, isLogin = false) {
     if (locked || busy) return;
     setBusy(true);
     setError("");
     try {
-      await work();
-      const next = await refresh();
+      const next = await work();
+      setSession(next);
+      setBaseUrl(next.baseUrl);
+      if (next.error) setError(next.error);
       setPassword("");
       if (isLogin && next.authenticated) {
         onLoginSuccess?.();
@@ -146,16 +139,22 @@ export function SeoOpsAuthPanel({
       </label>
       <button
         disabled={locked || busy}
-        onClick={() => void run(() => invoke({ type: "seoOpsSetEndpoint", baseUrl }))}
+        onClick={() => void run(() => invoke<SeoOpsSessionState>({ type: "seoOpsSetEndpoint", baseUrl }))}
       >
         Lưu endpoint
+      </button>
+      <button disabled={locked || busy} onClick={() => void run(refresh)}>
+        Làm mới phiên
       </button>
       {session?.authenticated && session.user ? (
         <div className="seo-ops-user">
           <b>{session.user.name}</b>
           <span>{session.user.email}</span>
           <small>role: {session.user.role}</small>
-          <button disabled={locked || busy} onClick={() => void run(() => invoke({ type: "seoOpsLogout" }))}>
+          <button disabled={locked || busy} onClick={() => void run(async () => {
+            await invoke({ type: "seoOpsLogout" });
+            return refresh();
+          })}>
             Logout
           </button>
         </div>
@@ -176,6 +175,7 @@ export function SeoOpsAuthPanel({
                   password,
                 });
                 if (!result.ok) throw new Error(mapSeoOpsAuthErrors(result.errors));
+                return refresh();
               }, true);
             }}
           >

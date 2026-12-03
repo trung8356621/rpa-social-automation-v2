@@ -581,6 +581,17 @@ function Creator() {
 
   const invoke = useCallback(async <T,>(command: Command): Promise<T> =>
     window.creator.invoke(command) as Promise<T>, []);
+  const invokeSeoOpsAccount = useCallback(async <T,>(command: Command): Promise<T> => {
+    const result = await invoke<T>(command);
+    if (command.type === "seoOpsGetSession" || command.type === "seoOpsSetEndpoint") {
+      const session = result as SeoOpsSessionState;
+      seoOpsAuthenticatedRef.current = session.authenticated;
+      setSeoOpsAuthenticated(session.authenticated);
+      setSeoOpsAutoSyncEnabled(Boolean(session.autoSyncEnabled));
+      setSeoOpsSession(session);
+    }
+    return result;
+  }, [invoke]);
   async function task(work: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -1861,20 +1872,7 @@ function Creator() {
           onLoginSuccess={() => {
             void task(() => changeAppPage("scenarios"));
           }}
-          invoke={async <T,>(command: Command): Promise<T> => {
-            const result = await invoke(command);
-            if (command.type === "seoOpsLogin" || command.type === "seoOpsLogout" || command.type === "seoOpsGetSession" || command.type === "seoOpsSetEndpoint") {
-              const session = command.type === "seoOpsGetSession" || command.type === "seoOpsSetEndpoint"
-                ? result as { authenticated?: boolean; autoSyncEnabled?: boolean }
-                : await invoke<{ authenticated?: boolean; autoSyncEnabled?: boolean }>({ type: "seoOpsGetSession" });
-              const authed = Boolean(session.authenticated);
-              seoOpsAuthenticatedRef.current = authed;
-              setSeoOpsAuthenticated(authed);
-              setSeoOpsAutoSyncEnabled(Boolean(session.autoSyncEnabled));
-              setSeoOpsSession(session as SeoOpsSessionState);
-            }
-            return result as T;
-          }}
+          invoke={invokeSeoOpsAccount}
         />
         <NetworkSettings state={state} locked={navigationLocked} update={async command => setState(await invoke<State>(command))} />
         <QaBridgeSettings expiresAt={state?.qaBridgeExpiresAt ?? null} update={async enabled => {
