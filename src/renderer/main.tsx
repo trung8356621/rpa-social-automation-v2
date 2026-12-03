@@ -250,6 +250,23 @@ function Creator() {
   seoOpsAuthenticatedRef.current = seoOpsAuthenticated;
   const [seoOpsSession, setSeoOpsSession] = useState<SeoOpsSessionState>();
   const [seoOpsAutoSyncEnabled, setSeoOpsAutoSyncEnabled] = useState(false);
+  const seoOpsRequest = useRef(0);
+  const publishSeoOpsSession = useCallback((session: SeoOpsSessionState) => {
+    seoOpsAuthenticatedRef.current = session.authenticated;
+    setSeoOpsAuthenticated(session.authenticated);
+    setSeoOpsAutoSyncEnabled(Boolean(session.autoSyncEnabled));
+    setSeoOpsSession(session);
+  }, []);
+  const invoke = useCallback(async <T,>(command: Command, isCurrent = () => true): Promise<T> => {
+    const returnsSession = command.type === "seoOpsGetSession" || command.type === "seoOpsSetEndpoint";
+    const changesSession = command.type === "seoOpsLogin" || command.type === "seoOpsLogout";
+    const request = returnsSession || changesSession ? ++seoOpsRequest.current : undefined;
+    const result = await window.creator.invoke(command) as T;
+    if (returnsSession && request === seoOpsRequest.current && isCurrent()) {
+      publishSeoOpsSession(result as SeoOpsSessionState);
+    }
+    return result;
+  }, [publishSeoOpsSession]);
   const [scriptSyncRows, setScriptSyncRows] = useState<ScriptSyncRow[]>([]);
   const [focusVariableId, setFocusVariableId] = useState<string>();
   const appPage = state?.appPage ?? "scenarios";
@@ -327,23 +344,15 @@ function Creator() {
   useEffect(() => {
     if (!shell) return;
     let cancelled = false;
-    void window.creator.invoke({ type: "seoOpsGetSession" }).then((session) => {
-      if (cancelled) return;
-      const s = session as { authenticated?: boolean; autoSyncEnabled?: boolean };
-      const authed = Boolean(s.authenticated);
-      seoOpsAuthenticatedRef.current = authed;
-      setSeoOpsAuthenticated(authed);
-      setSeoOpsAutoSyncEnabled(Boolean(s.autoSyncEnabled));
-      setSeoOpsSession(session as SeoOpsSessionState);
-    }).catch(error => {
-      if (cancelled) return;
-      seoOpsAuthenticatedRef.current = false;
-      setSeoOpsAuthenticated(false);
-      setSeoOpsSession({ configured: true, baseUrl: "", authenticated: false, autoSyncEnabled: false,
+    const pending = invoke({ type: "seoOpsGetSession" }, () => !cancelled);
+    const request = seoOpsRequest.current;
+    void pending.catch(error => {
+      if (cancelled || request !== seoOpsRequest.current) return;
+      publishSeoOpsSession({ configured: true, baseUrl: "", authenticated: false, autoSyncEnabled: false,
         error: String((error as Error).message || error) });
     });
     return () => { cancelled = true; };
-  }, [appPage]);
+  }, [appPage, invoke, publishSeoOpsSession, shell]);
 
   useEffect(() => {
     if (!shell || !authGate.redirectPage) return;
@@ -579,19 +588,6 @@ function Creator() {
       ?.scrollIntoView({ block: "center" });
   }
 
-  const invoke = useCallback(async <T,>(command: Command): Promise<T> =>
-    window.creator.invoke(command) as Promise<T>, []);
-  const invokeSeoOpsAccount = useCallback(async <T,>(command: Command): Promise<T> => {
-    const result = await invoke<T>(command);
-    if (command.type === "seoOpsGetSession" || command.type === "seoOpsSetEndpoint") {
-      const session = result as SeoOpsSessionState;
-      seoOpsAuthenticatedRef.current = session.authenticated;
-      setSeoOpsAuthenticated(session.authenticated);
-      setSeoOpsAutoSyncEnabled(Boolean(session.autoSyncEnabled));
-      setSeoOpsSession(session);
-    }
-    return result;
-  }, [invoke]);
   async function task(work: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -1812,11 +1808,6 @@ function Creator() {
         invoke={invoke}
         seoOpsSession={seoOpsSession}
         autoSyncEnabled={seoOpsAutoSyncEnabled}
-        onSeoOpsSession={session => {
-          seoOpsAuthenticatedRef.current = session.authenticated;
-          setSeoOpsSession(session);
-          setSeoOpsAuthenticated(session.authenticated);
-        }}
         reconnectSeoOps={() => navigateApp("settings")}
         onState={setState}
         navigate={navigateApp}
@@ -1868,11 +1859,11 @@ function Creator() {
         <div className="page-heading"><h1>Settings</h1><p>Cấu hình local cho ứng dụng trên máy này.</p></div>
         <SeoOpsAuthPanel
           locked={navigationLocked}
-          initialSession={seoOpsSession}
+          session={seoOpsSession}
           onLoginSuccess={() => {
             void task(() => changeAppPage("scenarios"));
           }}
-          invoke={invokeSeoOpsAccount}
+          invoke={invoke}
         />
         <NetworkSettings state={state} locked={navigationLocked} update={async command => setState(await invoke<State>(command))} />
         <QaBridgeSettings expiresAt={state?.qaBridgeExpiresAt ?? null} update={async enabled => {

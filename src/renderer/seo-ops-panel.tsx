@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { ActionTag, AppPage, Command, State } from "../shared/contracts";
 import { mapSeoOpsAuthError, mapSeoOpsAuthErrors } from "../shared/seo-ops-auth";
 import { SEO_OPS_DEFAULT_BASE_URL, SEO_OPS_PRODUCTION_BASE_URL, mapSeoOpsApiError } from "../shared/seo-ops-http";
@@ -78,49 +78,48 @@ export function seoOpsSyncAvailability(session: SeoOpsSessionState | undefined, 
 
 export function SeoOpsAuthPanel({
   locked,
-  initialSession,
+  session,
   onLoginSuccess,
   invoke,
 }: {
   locked: boolean;
-  initialSession?: SeoOpsSessionState;
+  session?: SeoOpsSessionState;
   onLoginSuccess?: () => void;
-  invoke: <T>(command: Command) => Promise<T>;
+  invoke: <T>(command: Command, isCurrent?: () => boolean) => Promise<T>;
 }) {
-  const [session, setSession] = useState<SeoOpsSessionState | undefined>(initialSession);
-  const [baseUrl, setBaseUrl] = useState(initialSession?.baseUrl || SEO_OPS_DEFAULT_BASE_URL);
+  const [endpointDraft, setEndpointDraft] = useState<string>();
+  const baseUrl = endpointDraft ?? (session?.baseUrl || SEO_OPS_DEFAULT_BASE_URL);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(initialSession?.error || "");
+  const [actionError, setActionError] = useState<string>();
+  const error = actionError ?? session?.error;
+  const mounted = useRef(false);
 
   const refresh = () => invoke<SeoOpsSessionState>({ type: "seoOpsGetSession" });
 
   useEffect(() => {
-    if (!initialSession) return;
-    setSession(initialSession);
-    if (initialSession.baseUrl) setBaseUrl(initialSession.baseUrl);
-    if (initialSession.error) setError(initialSession.error);
-  }, [initialSession]);
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  async function saveEndpoint() {
+    await invoke({ type: "seoOpsSetEndpoint", baseUrl }, () => mounted.current);
+    if (mounted.current) setEndpointDraft(undefined);
+  }
 
   // The shell validates on page entry. Only user actions request another session here.
-  async function run(work: () => Promise<SeoOpsSessionState>, isLogin = false) {
+  async function run(work: () => Promise<unknown>) {
     if (locked || busy) return;
     setBusy(true);
-    setError("");
+    setActionError("");
     try {
-      const next = await work();
-      setSession(next);
-      setBaseUrl(next.baseUrl);
-      if (next.error) setError(next.error);
-      setPassword("");
-      if (isLogin && next.authenticated) {
-        onLoginSuccess?.();
-      }
+      await work();
+      if (mounted.current) setActionError(undefined);
     } catch (e) {
-      setError(mapSeoOpsAuthError(String((e as Error).message || e)));
+      if (mounted.current) setActionError(mapSeoOpsAuthError(String((e as Error).message || e)));
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -133,17 +132,18 @@ export function SeoOpsAuthPanel({
         <input
           disabled={locked || busy}
           value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
+          onChange={(e) => setEndpointDraft(e.target.value)}
           placeholder={SEO_OPS_PRODUCTION_BASE_URL}
         />
       </label>
       <button
         disabled={locked || busy}
-        onClick={() => void run(() => invoke<SeoOpsSessionState>({ type: "seoOpsSetEndpoint", baseUrl }))}
+        onClick={() => void run(saveEndpoint)}
       >
         Lưu endpoint
       </button>
-      <button disabled={locked || busy} onClick={() => void run(refresh)}>
+      <button disabled={locked || busy}
+        onClick={() => void run(() => invoke({ type: "seoOpsGetSession" }, () => mounted.current))}>
         Làm mới phiên
       </button>
       {session?.authenticated && session.user ? (
@@ -168,15 +168,19 @@ export function SeoOpsAuthPanel({
             onSubmit={(e) => {
               e.preventDefault();
               void run(async () => {
-                await invoke({ type: "seoOpsSetEndpoint", baseUrl });
+                await saveEndpoint();
                 const result = await invoke<{ ok: boolean; errors?: string[] }>({
                   type: "seoOpsLogin",
                   email,
                   password,
                 });
                 if (!result.ok) throw new Error(mapSeoOpsAuthErrors(result.errors));
-                return refresh();
-              }, true);
+                const next = await refresh();
+                if (mounted.current && next.authenticated) {
+                  setPassword("");
+                  onLoginSuccess?.();
+                }
+              });
             }}
           >
             <label>
@@ -219,7 +223,6 @@ export function SeoOpsSyncControls({
   flowId,
   invoke,
   onRows,
-  onSession,
   reconnect,
   onSyncComplete,
 }: {
@@ -229,24 +232,15 @@ export function SeoOpsSyncControls({
   flowId?: string;
   invoke: <T>(command: Command) => Promise<T>;
   onRows?: (rows: ScriptSyncRow[]) => void;
-  onSession?: (session: SeoOpsSessionState) => void;
   reconnect?: () => void;
   onSyncComplete?: (tags: ActionTag[], nextState?: State) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [rows, setRows] = useState<ScriptSyncRow[]>([]);
-  const [currentSession, setCurrentSession] = useState(session);
-  const authenticated = Boolean(currentSession?.authenticated);
-  const availability = seoOpsSyncAvailability(currentSession, locked, busy);
-
-  useEffect(() => { setCurrentSession(session); }, [session]);
-
-  async function refreshSession() {
-    const next = await invoke<SeoOpsSessionState>({ type: "seoOpsGetSession" });
-    setCurrentSession(next); onSession?.(next);
-    return next;
-  }
+  const authenticated = Boolean(session?.authenticated);
+  const availability = seoOpsSyncAvailability(session, locked, busy);
+  const refreshSession = () => invoke<SeoOpsSessionState>({ type: "seoOpsGetSession" });
 
   const applyRows = useCallback(
     (next: ScriptSyncRow[]) => {
@@ -374,10 +368,10 @@ export function SeoOpsSyncControls({
         {busy ? "Đang làm mới Tags…" : "Làm mới Tags"}
       </button>
       {!availability.enabled && <small role="status">{availability.message} {reconnect && !locked && !busy &&
-        <button type="button" onClick={currentSession?.error && !/expired|hết hạn|unauthenticated/i.test(currentSession.error)
-          ? () => void refreshSession() : reconnect}>{currentSession?.error ? "Kết nối lại" : "Mở Settings"}</button>}</small>}
-      {availability.enabled && currentSession?.error && /giới hạn|rate.?limit|429/i.test(currentSession.error) && (
-        <small role="status">{currentSession.error}</small>
+        <button type="button" onClick={session?.error && !/expired|hết hạn|unauthenticated/i.test(session.error)
+          ? () => void refreshSession() : reconnect}>{session?.error ? "Kết nối lại" : "Mở Settings"}</button>}</small>}
+      {availability.enabled && session?.error && /giới hạn|rate.?limit|429/i.test(session.error) && (
+        <small role="status">{session.error}</small>
       )}
       {message && <small role="status">{message}</small>}
       {rows.length > 0 && (

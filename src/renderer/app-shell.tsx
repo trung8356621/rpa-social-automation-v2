@@ -96,7 +96,7 @@ function ScenarioDemo({ flowId, state, invoke }: { flowId: string; state?: State
   </>;
 }
 
-export function ScenariosPage({ state, name, setName, locked, open, create, quickAcceptance, sessionControl, update, invoke, seoOpsSession, autoSyncEnabled, onSeoOpsSession, reconnectSeoOps, onState, navigate }: {
+export function ScenariosPage({ state, name, setName, locked, open, create, quickAcceptance, sessionControl, update, invoke, seoOpsSession, autoSyncEnabled, reconnectSeoOps, onState, navigate }: {
   state?: State; name: string; setName: (name: string) => void; locked: boolean;
   open: (id: string, focus?: { stepId: string; version: number }) => void;
   create: (actionTagKey?: string, customName?: string) => void;
@@ -105,7 +105,6 @@ export function ScenariosPage({ state, name, setName, locked, open, create, quic
   invoke?: <T>(command: Command) => Promise<T>;
   seoOpsSession?: SeoOpsSessionState;
   autoSyncEnabled?: boolean;
-  onSeoOpsSession?: (session: SeoOpsSessionState) => void;
   reconnectSeoOps?: () => void;
   onState?: (state: State) => void;
   navigate?: (page: AppPage) => void;
@@ -457,7 +456,6 @@ export function ScenariosPage({ state, name, setName, locked, open, create, quic
           autoSyncEnabled={Boolean(autoSyncEnabled)}
           invoke={invoke}
           onRows={setSyncRows}
-          onSession={onSeoOpsSession}
           reconnect={reconnectSeoOps}
           onSyncComplete={(tags) => {
             if (!onState || !stateRef.current) return;

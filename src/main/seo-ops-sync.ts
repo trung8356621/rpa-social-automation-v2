@@ -136,6 +136,7 @@ export function createSeoOpsSyncService(options: {
   dataPath?: string;
 }) {
   const { store, assetDir, tokenStore } = options;
+  let authRevision = 0;
   const dataPath = options.dataPath;
   const testRunsDir = options.testRunsDir || (dataPath ? path.join(dataPath, "test-runs") : undefined);
   const installationId = store.setting("seoOpsInstallationId") || randomUUID();
@@ -173,10 +174,17 @@ export function createSeoOpsSyncService(options: {
     const url = baseUrl.trim().replace(/\/$/, "");
     if (!/^https?:\/\//i.test(url)) throw new Error("SEO_OPS: endpoint phải bắt đầu bằng http(s)://");
     store.setSetting("seoOpsBaseUrl", url);
+    authRevision++;
   }
 
-  function authClient() {
-    return createHttpSeoOpsAuthClient({ baseUrl: config().baseUrl, tokenStore });
+  function authClient(revision: number) {
+    return createHttpSeoOpsAuthClient({
+      baseUrl: config().baseUrl,
+      tokenStore: {
+        getToken: () => tokenStore.getToken(),
+        setToken: (token) => { if (revision === authRevision) tokenStore.setToken(token); },
+      },
+    });
   }
 
   function syncClient() {
@@ -1265,10 +1273,15 @@ export function createSeoOpsSyncService(options: {
     error?: string;
   }> {
     const { baseUrl } = config();
-    if (!tokenStore.getToken()) {
+    const revision = authRevision;
+    const token = tokenStore.getToken();
+    if (!token) {
       return { configured: true, baseUrl, authenticated: false };
     }
-    const result = await authClient().session();
+    const invalidateToken = () => {
+      if (revision === authRevision && tokenStore.getToken() === token) tokenStore.setToken(null);
+    };
+    const result = await authClient(revision).session();
     if (!result.ok) {
       const joined = result.errors.join(" ");
       const authLost = result.errors.some(error =>
@@ -1276,7 +1289,7 @@ export function createSeoOpsSyncService(options: {
       );
       const transient = /category=rate_limited|\b429\b|network_error|timeout|category=timeout|category=service_unavailable|\b503\b/i.test(joined);
       if (authLost) {
-        tokenStore.setToken(null);
+        invalidateToken();
         return {
           configured: true,
           baseUrl,
@@ -1301,7 +1314,7 @@ export function createSeoOpsSyncService(options: {
       };
     }
     if (!assertRpaAdminRole(result.user.role)) {
-      tokenStore.setToken(null);
+      invalidateToken();
       return {
         configured: true,
         baseUrl,
@@ -1313,7 +1326,9 @@ export function createSeoOpsSyncService(options: {
   }
 
   async function login(email: string, password: string) {
-    const result = await authClient().login(email, password, "rpa-admin-v2");
+    const revision = ++authRevision;
+    const result = await authClient(revision).login(email, password, "rpa-admin-v2");
+    if (revision !== authRevision) return { ok: false as const, errors: ["session_changed"] };
     if (!result.ok) return result;
     if (!assertRpaAdminRole(result.user.role)) {
       tokenStore.setToken(null);
@@ -1325,7 +1340,7 @@ export function createSeoOpsSyncService(options: {
   }
 
   async function logout() {
-    return authClient().logout();
+    return authClient(++authRevision).logout();
   }
 
   async function refreshStatusRows(options?: {
