@@ -24,6 +24,8 @@ const tags: ActionTag[] = [
     target: "qa_sandbox_facebook_publish",
     action: "",
     name: "QA Sandbox Publish",
+    base_url: "http://127.0.0.1:18824",
+    url_pattern: "/composer",
   },
 ];
 
@@ -110,6 +112,10 @@ test("reassignment preserves Script id/steps/assets and marks requires Sync", ()
   const assetDir = path.join(dir, "targets");
   try {
     const flow = seed(store, assetDir);
+    store.updateFlowMeta(flow.id, {
+      startUrl: "http://127.0.0.1:4173/previous",
+      pathInputValues: { previous: "value" },
+    });
     store.upsertActionTags(tags);
     store.setSetting(`seoOpsPublishedDigest:${flow.id}`, "abc");
     store.setSetting("activeScriptsByTag", JSON.stringify({ "facebook.group.post": flow.id }));
@@ -148,6 +154,9 @@ test("reassignment preserves Script id/steps/assets and marks requires Sync", ()
     assert.equal(updated.id, "script-keep-id");
     assert.equal(updated.name, "Sandbox QA Facebook browser probe");
     assert.equal(updated.actionTagKey, "qa_sandbox_facebook.qa_sandbox_facebook_publish");
+    assert.equal(updated.startUrl, "http://127.0.0.1:18824/composer");
+    assert.equal(updated.urlPattern, "/composer");
+    assert.deepEqual(updated.pathInputValues, {});
     assert.deepEqual(updated.steps, flow.steps);
     assert.equal(fs.existsSync(path.join(assetDir, "roi/publish.png")), true);
     assert.equal(store.setting(`seoOpsPublishedDigest:${flow.id}`), undefined);

@@ -4,6 +4,7 @@ export type ActiveElementMeta = {
   /** tag#id[name] — stable focus identity without secrets */
   key: string;
   tag: string;
+  domIdentity?: string;
 };
 
 export const BODY_FOCUS: ActiveElementMeta = {
@@ -24,9 +25,11 @@ export function shouldAcceptFocusSettle(
   after: ActiveElementMeta,
   elapsedMs: number,
   sameFieldMinMs = 80,
+  expected?: ActiveElementMeta,
 ): boolean {
   if (!after.editable) return false;
-  if (after.key !== before.key) return true;
+  if (expected && (!expected.domIdentity || after.domIdentity !== expected.domIdentity)) return false;
+  if ((after.domIdentity ?? after.key) !== (before.domIdentity ?? before.key)) return true;
   if (!before.editable) return true;
   return elapsedMs >= sameFieldMinMs;
 }

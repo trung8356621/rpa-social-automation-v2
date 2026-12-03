@@ -49,7 +49,7 @@ export class InputFocusNotSettled extends Error {
     },
   ) {
     super(
-      "CLICK_AND_TYPE: click chưa chuyển focus vào ô nhập trước khi gõ. Không gửi nội dung.",
+      "CLICK_AND_TYPE: chưa xác nhận focus đúng ô nhập trước khi gõ. Không gửi nội dung.",
     );
   }
 }
@@ -520,17 +520,23 @@ export class BrowserCore {
       clickCount: 1,
     });
   }
-  /**
-   * Read activeElement identity only (tag/id/name). Never returns values.
-   * Used to wait for htmlFor label → input focus transfer after click().
-   */
-  async activeElementMeta(): Promise<ActiveElementMeta> {
+  /** Read the active element or the editable at a visual click point, including its associated label. */
+  async activeElementMeta(point?: { x: number; y: number }): Promise<ActiveElementMeta> {
     const wc = this.view.webContents;
     if (wc.isDestroyed()) return { ...BODY_FOCUS };
+    const cssPoint = point ? {
+      x: Math.floor(point.x) / wc.getZoomFactor(),
+      y: Math.floor(point.y) / wc.getZoomFactor(),
+    } : null;
     try {
       const meta = await wc.executeJavaScript(
         `(() => {
-          const el = document.activeElement;
+          const point = ${JSON.stringify(cssPoint)};
+          const hit = point ? document.elementFromPoint(point.x, point.y) : null;
+          const el = point
+            ? hit?.closest('input,textarea,[contenteditable]:not([contenteditable="false"])')
+              || hit?.closest('label')?.control
+            : document.activeElement;
           if (!el || el === document.body || el === document.documentElement)
             return { editable: false, key: "body", tag: "body" };
           const tag = (el.tagName || "").toLowerCase();
@@ -538,7 +544,11 @@ export class BrowserCore {
           const editable = tag === "textarea" || el.isContentEditable === true
             || (tag === "input" && !/^(button|submit|checkbox|radio|file|reset|image|hidden)$/i.test(type));
           const key = tag + "#" + (el.id || "") + "[" + (el.getAttribute("name") || "") + "]";
-          return { editable: !!editable, key, tag };
+          const path = [];
+          for (let node = el; node.parentElement; node = node.parentElement) {
+            path.push(Array.prototype.indexOf.call(node.parentElement.children, node));
+          }
+          return { editable: !!editable, key, tag, domIdentity: [performance.timeOrigin, key, ...path].join("/") };
         })()`,
         true,
       );
@@ -547,6 +557,7 @@ export class BrowserCore {
         editable: Boolean(meta.editable),
         key: meta.key,
         tag: typeof meta.tag === "string" ? meta.tag : "unknown",
+        domIdentity: typeof meta.domIdentity === "string" ? meta.domIdentity : undefined,
       };
     } catch {
       return { ...BODY_FOCUS };
@@ -559,6 +570,7 @@ export class BrowserCore {
   async settleFocusAfterClickForType(
     before: ActiveElementMeta,
     timeoutMs = 400,
+    expected?: ActiveElementMeta,
   ): Promise<{ settled: boolean; changed: boolean; tag?: string; elapsedMs: number }> {
     const wc = this.view.webContents;
     if (!wc.isDestroyed()) {
@@ -576,7 +588,7 @@ export class BrowserCore {
     while (Date.now() - t0 < timeoutMs) {
       after = await this.activeElementMeta();
       const elapsedMs = Date.now() - t0;
-      if (shouldAcceptFocusSettle(before, after, elapsedMs)) {
+      if (shouldAcceptFocusSettle(before, after, elapsedMs, 80, expected)) {
         return {
           settled: true,
           changed: after.key !== before.key || (!before.editable && after.editable),

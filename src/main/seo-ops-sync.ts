@@ -69,6 +69,7 @@ import {
 } from "../shared/script-version.js";
 import { resolveScriptReleaseState, type StoredScriptRelease } from "../shared/script-release-state.js";
 import { planActionTagReassignment } from "../shared/script-action-tag-reassign.js";
+import { resolveUrlFromActionTag } from "../shared/action-tag-url.js";
 
 export type SeoOpsConfig = {
   baseUrl: string;
@@ -2292,9 +2293,10 @@ export function createSeoOpsSyncService(options: {
     } catch {
       activeScriptsByTag = {};
     }
+    const tags = getEffectiveActionTags();
     const plan = planActionTagReassignment({
       flow: store.flows().find((f) => f.id === input.flowId),
-      tags: getEffectiveActionTags(),
+      tags,
       flows: store.flows(),
       activeScriptsByTag,
       destinationTagKey: input.destinationTagKey,
@@ -2302,6 +2304,8 @@ export function createSeoOpsSyncService(options: {
       allowDestinationSiblings: input.allowDestinationSiblings,
     });
     if (!plan.ok) return { ok: false as const, conflict: plan.conflict };
+    const destinationTag = tags.find((tag) => tag.tag_key === plan.nextTagKey);
+    const start = resolveUrlFromActionTag(destinationTag, {});
 
     store.db.exec("BEGIN IMMEDIATE");
     try {
@@ -2311,6 +2315,10 @@ export function createSeoOpsSyncService(options: {
       store.updateFlowMeta(flow.id, {
         actionTagKey: plan.nextTagKey,
         actionTagId: plan.nextTagId,
+        pathInputs: destinationTag?.path_inputs ?? [],
+        urlPattern: destinationTag?.url_pattern ?? "",
+        pathInputValues: {},
+        startUrl: start.ok ? start.url : "",
       });
       // Drop Active binding for the old tag if this Script held it. Do not auto-activate destination.
       if (previousTagKey && activeScriptsByTag[previousTagKey] === flow.id) {

@@ -642,18 +642,21 @@ export class Runtime {
           ["CLICK_TARGET", "CLICK_AND_TYPE"].includes(payload.action)
         ) {
           logMainEvent(this.runDir, "click", { ...execution, x: match.x, y: match.y });
-          // Snapshot focus identity before click so label→input transfer can be awaited.
-          // Never log field values — meta is tag/id/name only.
           const focusBefore =
             payload.action === "CLICK_AND_TYPE"
               ? await this.browser.activeElementMeta()
               : undefined;
+          const clickEditable = focusBefore
+            ? await this.browser.activeElementMeta({ x: match.x, y: match.y })
+            : undefined;
           this.browser.click(match.x, match.y);
           this.onClick?.(match.x, match.y);
           clickSent = true;
           if (payload.action === "CLICK_AND_TYPE") {
             const settle = await this.browser.settleFocusAfterClickForType(
               focusBefore!,
+              undefined,
+              clickEditable?.editable ? clickEditable : undefined,
             );
             logMainEvent(this.runDir, "click-type-settle", {
               ...execution,
@@ -713,7 +716,9 @@ export class Runtime {
       if (e instanceof TargetNotConfident) resolution = e.resolution;
       if (e instanceof UploadError && e.upload) upload = e.upload;
       if (payload.action === "CLICK_AND_TYPE" && clickSent)
-        message = `Đã click target một lần; nhập liệu chưa hoàn tất và có thể đã nhập một phần. ${message}`;
+        message = e instanceof InputFocusNotSettled
+          ? `Đã click target một lần. ${message}`
+          : `Đã click target một lần; nhập liệu chưa hoàn tất và có thể đã nhập một phần. ${message}`;
       if (payload.action === "QUICK_TAG" && clickSent)
         message = `QUICK_TAG đã gửi click, có thể đã chọn một phần. Kiểm tra thủ công trước khi Play lại. ${message}`;
       // Offer timing advice only with evidence of loading and an image-only miss.
