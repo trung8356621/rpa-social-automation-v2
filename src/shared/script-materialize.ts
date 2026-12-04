@@ -1,5 +1,6 @@
 import type { Flow, Payload, Step, StepGroup, Variable } from "./contracts.js";
 import { normalizeImportedVisualTarget } from "./script-release.js";
+import { validateWriteIdentity, type WriteIdentity } from "./write-identity.js";
 import {
   canonicalizePayload,
   stableStringify,
@@ -243,10 +244,28 @@ function buildStepPayload(
   varByKey: Map<string, Variable>,
 ): { ok: true; payload: Payload } | MaterializeErr {
   const actionRaw = String(s.action ?? "SLEEP");
-  const action = (ACTIONS.includes(actionRaw as Payload["action"])
-    ? actionRaw
+  const scoped = actionRaw === "CLICK_TARGET_SCOPED" || actionRaw === "CLICK_AND_TYPE_SCOPED";
+  const normalizedAction = scoped ? actionRaw.slice(0, -"_SCOPED".length) : actionRaw;
+  const action = (ACTIONS.includes(normalizedAction as Payload["action"])
+    ? normalizedAction
     : null) as Payload["action"] | null;
   if (!action) return { ok: false, reason: "invalid_payload" };
+  if (scoped !== Object.hasOwn(s, "writeIdentity")) return { ok: false, reason: "invalid_payload" };
+  let identity: WriteIdentity | undefined;
+  if (scoped) {
+    const value = s.writeIdentity;
+    try {
+      validateWriteIdentity(value, action);
+    } catch {
+      return { ok: false, reason: "invalid_payload" };
+    }
+    if ([value.permalink, value.postId, value.parentId].some(ref =>
+      ref !== null && typeof ref === "object" && varByKey.get(ref.variable)?.type !== "text"))
+      return { ok: false, reason: "orphan_variable" };
+    if (!s.target || s.targetSource !== undefined || s.inputMethod === "clipboard")
+      return { ok: false, reason: "invalid_payload" };
+    identity = value;
+  }
 
   let variableId: string | undefined;
   if (typeof s.variableId === "string" && s.variableId) {
@@ -276,6 +295,7 @@ function buildStepPayload(
     if (!normalized.ok) return { ok: false, reason: normalized.code };
     payload = {
       action,
+      ...(identity ? { writeIdentity: identity } : {}),
       ...(variableId ? { variableId } : {}),
       ...(typeof s.method === "string" ? { method: s.method as Payload["method"] } : {}),
       ...(typeof s.threshold === "number" ? { threshold: s.threshold } : {}),

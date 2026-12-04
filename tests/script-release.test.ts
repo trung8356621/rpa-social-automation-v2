@@ -15,6 +15,9 @@ import {
 import { validateScriptSubmission } from "../src/shared/seo-ops-publish.js";
 import { importScriptRelease } from "../src/shared/script-sync.js";
 import { validatePayload } from "../src/main/storage.js";
+import { materializeScriptRelease } from "../src/shared/script-materialize.js";
+import { resolvePayload } from "../src/shared/flow-model.js";
+import { computeExecutionDigest } from "../src/shared/script-digest.js";
 
 const flow: Flow = {
   id: "facebook-group-post",
@@ -41,6 +44,32 @@ const caseId = "11111111-1111-1111-1111-111111111111";
 const runId = "22222222-2222-2222-2222-222222222222";
 
 describe("script-release", () => {
+  it("round-trips scoped writes, includes identity in the digest and binds Test Lab values", () => {
+    const scopedFlow: Flow = { ...flow, defaultPattern: { values: {
+      v1: "Test comment", v2: "http://127.0.0.1:18844/posts/p1",
+    } } };
+    const scoped: Step = { ...steps[0], payload: { ...steps[0].payload,
+      target: { asset: "editor.png", roi: { x: 0, y: 0, width: 20, height: 12 } },
+      writeIdentity: { version: 1, permalink: { variable: "group_url" }, postId: "p1", parentId: null },
+    } };
+    const build = (step: Step) => buildScriptPublishBody({
+      flow: scopedFlow, steps: [step], version: "1", packageKey: "qa.identity",
+    });
+    const body = build(scoped);
+    const manifestStep = body.manifest.steps[0];
+    assert.equal(manifestStep.action, "CLICK_AND_TYPE_SCOPED");
+    assert.deepEqual(manifestStep.writeIdentity, scoped.payload.writeIdentity);
+    const result = materializeScriptRelease({ release: { package_key: "qa.identity", manifest: body.manifest } });
+    assert.ok(result.ok);
+    assert.deepEqual(result.steps[0].payload.writeIdentity, scoped.payload.writeIdentity);
+    assert.equal(resolvePayload(result.steps[0].payload, scopedFlow).writeIdentity?.permalink,
+      "http://127.0.0.1:18844/posts/p1");
+    const changed = build({ ...scoped, payload: { ...scoped.payload, writeIdentity: {
+      version: 1, permalink: { variable: "group_url" }, postId: "p2", parentId: null,
+    } } });
+    assert.notEqual(computeExecutionDigest(changed.manifest), computeExecutionDigest(body.manifest));
+  });
+
   it("preserves SLEEP sleepMs and SCROLL deltaY in publish body", () => {
     const sleepStep: Step = {
       id: "sleep-1",
