@@ -62,6 +62,9 @@ describe("script-release", () => {
     const result = materializeScriptRelease({ release: { package_key: "qa.identity", manifest: body.manifest } });
     assert.ok(result.ok);
     assert.deepEqual(result.steps[0].payload.writeIdentity, scoped.payload.writeIdentity);
+    assert.deepEqual(materializeScriptRelease({ release: { package_key: "qa.identity",
+      manifest: { ...body.manifest, steps: [{ ...manifestStep, target: "invalid-asset" }] },
+    } }), { ok: false, reason: "invalid_payload" });
     assert.equal(resolvePayload(result.steps[0].payload, scopedFlow).writeIdentity?.permalink,
       "http://127.0.0.1:18844/posts/p1");
     const changed = build({ ...scoped, payload: { ...scoped.payload, writeIdentity: {

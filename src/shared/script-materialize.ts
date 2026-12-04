@@ -262,7 +262,8 @@ function buildStepPayload(
     if ([value.permalink, value.postId, value.parentId].some(ref =>
       ref !== null && typeof ref === "object" && varByKey.get(ref.variable)?.type !== "text"))
       return { ok: false, reason: "orphan_variable" };
-    if (!s.target || s.targetSource !== undefined || s.inputMethod === "clipboard")
+    if (!s.target || typeof s.target !== "object" || Array.isArray(s.target) ||
+        s.targetSource !== undefined || s.inputMethod === "clipboard")
       return { ok: false, reason: "invalid_payload" };
     identity = value;
   }
