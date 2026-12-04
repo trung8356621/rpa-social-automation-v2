@@ -52,7 +52,9 @@ export function materializeScriptRelease(input: {
   if (!scriptId) return { ok: false, reason: "missing_script_id" };
 
   const stepRows = Array.isArray(manifest.steps) ? manifest.steps : [];
-  if (!stepRows.length) return { ok: false, reason: "steps_required" };
+  const knownPost = manifest.result_type === "collection" && manifest.collection_type === "known_post_v1";
+  if (!Array.isArray(manifest.steps) || (!knownPost && !stepRows.length)) return { ok: false, reason: "steps_required" };
+  if (knownPost && stepRows.length) return { ok: false, reason: "invalid_payload" };
 
   const variables = mapVariables(
     Array.isArray(manifest.variables) ? manifest.variables : [],

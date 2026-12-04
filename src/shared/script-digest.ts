@@ -38,6 +38,9 @@ export function computeExecutionDigest(manifest: ScriptPublishBody["manifest"]):
     default_pattern: manifest.default_pattern ?? null,
     zoom: manifest.zoom ?? null,
     groups: manifest.groups ?? null,
+    ...(manifest.result_type === "collection" && manifest.collection_type === "known_post_v1"
+      ? { collection_type: manifest.collection_type }
+      : {}),
   };
   return createHash("sha256").update(phpCompatibleJsonStringify(payload)).digest("hex");
 }

@@ -44,6 +44,29 @@ const caseId = "11111111-1111-1111-1111-111111111111";
 const runId = "22222222-2222-2222-2222-222222222222";
 
 describe("script-release", () => {
+  it("round-trips a known-post Collector package without write actions", () => {
+    const readOnly: Flow = {
+      ...flow,
+      steps: [],
+      resultType: "collection",
+      collectionType: "known_post_v1",
+      variables: [
+        { id: "permalink", key: "target_permalink", type: "text" },
+        { id: "post", key: "target_post", type: "text" },
+      ],
+    };
+    const body = buildScriptPublishBody({ flow: readOnly, steps: [], version: "1", packageKey: "qa.known_post" });
+    assertScriptPublishBody(body);
+    assert.deepEqual(body.manifest.steps, []);
+    assert.notEqual(computeExecutionDigest(body.manifest), computeExecutionDigest({ ...body.manifest, collection_type: "other" }));
+    const restored = materializeScriptRelease({ release: { package_key: body.package_key, manifest: body.manifest } });
+    assert.ok(restored.ok);
+    assert.equal(restored.flow.collectionType, "known_post_v1");
+    assert.throws(() => buildScriptPublishBody({
+      flow: { ...readOnly, steps: flow.steps }, steps, version: "1", packageKey: "qa.known_post",
+    }), /read-only/);
+  });
+
   it("round-trips scoped writes, includes identity in the digest and binds Test Lab values", () => {
     const scopedFlow: Flow = { ...flow, defaultPattern: { values: {
       v1: "Test comment", v2: "http://127.0.0.1:18844/posts/p1",

@@ -314,6 +314,9 @@ export function assembleBody(
     : undefined;
   const resultType = input.flow.resultType ?? "status";
   const businessVerification = input.flow.businessVerification;
+  if (resultType === "collection" && input.flow.collectionType === "known_post_v1" && (stepPayloads.length || businessVerification)) {
+    throw new Error("SCRIPT_EXPORT: known_post_v1 is read-only and must have no action steps");
+  }
   const recoverySteps = stepPayloads.filter((step) => step.targetSource === "recovery_runtime");
   if (recoverySteps.length && (stepPayloads.length !== 1 || recoverySteps[0].action !== "CLICK_TARGET" ||
       recoverySteps[0].target !== "click_coordinates" || variables.length || input.assets?.length ||
@@ -396,7 +399,8 @@ export function buildScriptCatalogSnapshot(input: ScriptExportInput): ScriptCata
   for (const m of missing) reasons.push(`missing_step:${m}`);
   // Match-To/OCR gaps are Step Health warnings — payloads still ship as authored.
   for (const inv of invalid) health_warnings.push(`invalid_step:${inv}`);
-  if (stepPayloads.length === 0) reasons.push("steps_required");
+  if (stepPayloads.length === 0 &&
+      !(input.flow.resultType === "collection" && input.flow.collectionType === "known_post_v1")) reasons.push("steps_required");
   if (input.flow.resultType === "collection" && !input.flow.collectionType?.trim()) {
     reasons.push("collection_type_required");
   }
@@ -463,7 +467,8 @@ export function buildScriptPublishBody(input: ScriptExportInput): ScriptPublishB
     throw new Error(`SCRIPT_EXPORT: missing step ${missing[0]}`);
   }
   // Invalid Step health (Match-To/OCR gaps, etc.) ships as authored — catalog/sync warn; runtime still validates.
-  if (stepPayloads.length === 0) throw new Error("SCRIPT_EXPORT: steps required");
+  if (stepPayloads.length === 0 &&
+      !(input.flow.resultType === "collection" && input.flow.collectionType === "known_post_v1")) throw new Error("SCRIPT_EXPORT: steps required");
   const body = assembleBody(input, stepPayloads);
   body.content_digest = computeScriptContentDigest(body);
   return body;
@@ -473,7 +478,8 @@ export function assertScriptPublishBody(body: ScriptPublishBody) {
   if (body.kind !== "script") throw new Error("SCRIPT_EXPORT: kind must be script");
   if (!body.manifest.script_id) throw new Error("SCRIPT_EXPORT: script_id required");
   if (!Array.isArray(body.manifest.variables)) throw new Error("SCRIPT_EXPORT: variables required");
-  if (!Array.isArray(body.manifest.steps) || body.manifest.steps.length === 0) {
+  const knownPost = body.manifest.result_type === "collection" && body.manifest.collection_type === "known_post_v1";
+  if (!Array.isArray(body.manifest.steps) || (knownPost ? body.manifest.steps.length !== 0 : body.manifest.steps.length === 0)) {
     throw new Error("SCRIPT_EXPORT: steps required");
   }
   if (body.manifest.result_type && !["status", "collection"].includes(body.manifest.result_type)) {
