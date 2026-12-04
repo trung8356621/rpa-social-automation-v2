@@ -1,6 +1,7 @@
 import type { Manifest } from "./admin-v3.js";
 import type { ScriptPublishBody } from "./script-release.js";
 import { assertScriptPublishBody } from "./script-release.js";
+import { assertPublishVideoDemoReady } from "./video-demo-policy.js";
 
 /** Legacy V3 ZIP transport (Widget/Workflow local packages). */
 export type PublishSubmission = {
@@ -62,6 +63,7 @@ export interface SeoOpsScriptPublisher {
 
 export function validateScriptSubmission(submission: ScriptPublishSubmission) {
   assertScriptPublishBody(submission.body);
+  assertPublishVideoDemoReady(submission.body.manifest.video_demo);
   if (!submission.idempotencyKey) throw new Error("SEO_OPS_SCRIPT: idempotencyKey required");
   return submission;
 }

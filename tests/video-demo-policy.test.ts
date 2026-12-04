@@ -11,10 +11,10 @@ import {
   assertExecutionDigestMatches,
   canUseAsScriptDemo,
   hasMissingDemoReason,
-  MISSING_DEMO_REASON,
 } from "../src/shared/video-demo-policy.js";
 import { attachVideoDemo, toScriptVideoDemo } from "../src/shared/video-demo.js";
 import { planScriptSync } from "../src/shared/script-sync.js";
+import { validateScriptSubmission } from "../src/shared/seo-ops-publish.js";
 import { labelForStatus, statusFromPlanSides } from "../src/shared/sync-status.js";
 
 const flow: Flow = {
@@ -121,11 +121,12 @@ describe("video demo policy", () => {
     );
   });
 
-  it("catalog marks missing_demo and blocks publish body", () => {
+  it("catalog retains the draft and the publish boundary rejects missing_demo", () => {
     const snap = buildScriptCatalogSnapshot({ flow, steps, version: "1.0.0", assets: [] });
-    assert.equal(snap.incomplete, true);
-    assert.ok(hasMissingDemoReason(snap.incomplete_reasons));
-    assert.equal(snap.publish_body, null);
+    assert.equal(snap.incomplete, false);
+    assert.ok(!hasMissingDemoReason(snap.incomplete_reasons));
+    assert.ok(snap.publish_body);
+    assert.throws(() => validateScriptSubmission({ body: snap.publish_body!, idempotencyKey: "publish" }), /missing_demo/);
   });
 
   it("valid demo allows publish; missing demo cannot push", () => {
@@ -156,12 +157,14 @@ describe("video demo policy", () => {
     assert.equal(planReady.push_to_remote.length, 1);
 
     const missing = buildScriptCatalogSnapshot({ flow, steps, version: "1.0.0", assets: [] });
-    assert.ok(missing.incomplete_reasons.includes(MISSING_DEMO_REASON));
+    assert.ok(missing.publish_body);
+    assert.throws(() => validateScriptSubmission({ body: missing.publish_body!, idempotencyKey: "publish" }), /missing_demo/);
   });
 
-  it("assertScriptPublishBody requires video demo", () => {
+  it("Registry submission requires a demo while draft structure can be validated", () => {
     const body = buildScriptPublishBody({ flow, steps, version: "1.0.0" });
-    assert.throws(() => assertScriptPublishBody(body), /missing_demo/);
+    assert.doesNotThrow(() => assertScriptPublishBody(body));
+    assert.throws(() => validateScriptSubmission({ body, idempotencyKey: "publish" }), /missing_demo/);
   });
 
   it("UI status Missing demo does not look like sync error", () => {
