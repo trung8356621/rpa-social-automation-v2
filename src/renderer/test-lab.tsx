@@ -131,7 +131,11 @@ export function TestCaseEditor({ tabId, item, state, locked, report, saved, savi
               </li>;
             })}
           </ol>
-          {!(config.stepVersions ?? flow.steps).length && <p className="hint">Script chưa có Step đã ghim.</p>}
+          {!(config.stepVersions ?? flow.steps).length && <p className="hint">
+            {flow.resultType === "collection" && flow.collectionType === "known_post_v1"
+              ? "Collector đọc bài viết và thread tại permalink đã chỉ định."
+              : "Script chưa có Step đã ghim."}
+          </p>}
         </>}
         <h2>Variables</h2><p className="hint">Lần đầu lấy từ Default Pattern. Các giá trị bên dưới chỉ lưu vào Case này.</p>
         {(flow?.variables ?? []).map(v => <label key={v.id}>{v.key} <small>({v.type})</small>
@@ -220,6 +224,15 @@ export function CaseResultView({ item, state, locked = false, runAgain, compact 
     </div>
     <section className="case-result-outcome" aria-label="Kết quả chạy" role={["BLOCKED", "ERROR", "FAILED"].includes(result.status) ? "alert" : "status"}>
       <p className="case-result-message">{result.message}</p>
+      {result.collection && <details>
+        <summary>Kết quả Collector · {result.collection.status}</summary>
+        <p>{result.collection.permalink}</p>
+        <p>{result.collection.post.content ?? "Không đọc được nội dung bài viết."}</p>
+        <p>{result.collection.coverage.stop_reason}</p>
+        <ul>{result.collection.comments.map(comment => <li key={comment.comment_id}>
+          {comment.comment_id}{comment.parent_comment_id && ` · Reply to ${comment.parent_comment_id}`} · {comment.content ?? "Không đọc được nội dung."}
+        </li>)}</ul>
+      </details>}
       {result.stepId && <p className="case-result-stop-step">Step dừng: {result.stepName ?? result.stepId} · v{result.version}</p>}
       {result.error && <ExecutionErrorView error={result.error} stepName={result.stepName} onFix={onFix} />}
     </section>

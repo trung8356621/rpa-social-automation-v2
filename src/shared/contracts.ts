@@ -52,6 +52,8 @@ export type CaseResult = {
   screenshotPath?: string; screenshotAt?: string; screenshotError?: string;
   evidenceError?: string;
   recordingPath?: string; recordingError?: string;
+  collection?: Extract<Awaited<ReturnType<typeof import("../main/known-post-collector.js").collectKnownPost>>, { kind: "collected" }>["data"];
+  collectionExecutionDigest?: string;
   error?: ExecutionError;
 };
 export type StepVersionRef = { id: string; version: number };

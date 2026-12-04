@@ -1,3 +1,4 @@
+import { collectKnownPost, resolveKnownPostTarget } from "./known-post-collector.js";
 import { runBundle } from "./runner-package.js";
 import { StudioError, type ExecuteSnapshot } from "./admin-v3.js";
 import { WorkflowStudio } from "./studio-workflows.js";
@@ -998,6 +999,14 @@ async function boot() {
       await settleViewport();
       publish();
       const flow = structuredClone(testLab.validate({ ...item, startUrl: start.href }, false));
+      const collector = flow.resultType === "collection" && flow.collectionType === "known_post_v1";
+      const collectorInput = Object.fromEntries((flow.variables ?? []).map(({ id, key }) => [key, item.values[id]]));
+      const collectorTarget = collector
+        ? resolveKnownPostTarget(collectorInput, start.href, flow.actionTagKey?.split(".")[0])
+        : null;
+      if (collector && (!collectorTarget || collectorTarget.url !== start.origin + start.pathname || flow.steps.length || savedFlow?.steps.length || flow.businessVerification)) {
+        throw new Error("Start URL hoặc scope của Known-post Collector không hợp lệ.");
+      }
       flow.defaultPattern = { values: structuredClone(item.values) };
       const steps = flow.steps.map(ref => store.step(ref.id, ref.version));
       outcome.steps = steps.map(step => ({ stepId: step.id, name: step.name, version: step.version,
@@ -1077,38 +1086,50 @@ async function boot() {
       }
       // Values are checked in the Case's Browser, before any Step sends input.
       validateVariables(flow.variables ?? [], item.values);
-      for (const step of steps) { currentStep = step; resolvePayload(step.payload, flow); }
-      currentStep = undefined;
-      let allVerified = true, stopped = false;
-      await playSequential(steps, async step => {
-        currentStep = step;
-        try {
-          const results = await runtime.test(step.id, step.version, undefined, batchId);
-          if (results.some(result => result.status !== "VERIFIED")) allVerified = false;
-          // Capture on failure before progress, cleanup or any further Browser operation.
-          if (results.some(result => !result.ok)) await screenshot();
-          window.webContents.send("creator:shortcut-result", results);
-          return results;
-        } catch (error) { await screenshot(); throw error; }
-      }, (step, progress) => {
-        const entry = outcome.steps!.find(entry => entry.stepId === step.id)!;
-        entry.status = progress.status === "running" ? "RUNNING" : progress.status === "blocked" ? "BLOCKED"
-          : progress.status === "fail" ? "ERROR" : progress.status === "skipped" ? "SKIPPED"
-          : progress.resultStatus === "ACTION_SENT" ? "ACTION_SENT" : "PASS";
-        entry.message = progress.message; entry.runtimeStatus = progress.resultStatus;
-        entry.error = progress.error;
-        outcome.message = `${step.name}: ${progress.message}`;
-        if (["blocked", "fail"].includes(progress.status)) {
-          stopped = true;
-          Object.assign(outcome, { status: entry.status, message: progress.message,
-            stepId: step.id, stepName: step.name, version: step.version, error: progress.error });
-        }
+      if (collectorTarget) {
+        outcome.message = "Đang đọc bài viết và thread tại permalink đã xác minh.";
         publish();
-      }, undefined, async (previous, next) => { currentStep = next; await delayBetweenSteps(batchId!, previous, next); });
-      if (!stopped) Object.assign(outcome, { status: !steps.length ? "SKIPPED" : allVerified ? "PASS" : "ACTION_SENT",
-        message: !steps.length ? "Scenario chưa có Step đã lưu; không gửi thao tác."
-          : allVerified ? "Runtime xác nhận các Step đã lưu. Hãy tự kiểm tra kết quả nghiệp vụ trên website."
-          : "Đã gửi thao tác; cần kiểm tra website. Chưa xác nhận hoàn tất nghiệp vụ." });
+        const result = await collectKnownPost(browser.view.webContents, collectorTarget, AbortSignal.timeout(20_000));
+        if (result.kind !== "collected") throw new Error(`Collector stopped: ${result.kind}`);
+        const version = store.setting(`seoOpsVersion:${flow.id}`) || "1";
+        outcome.collection = result.data;
+        outcome.collectionExecutionDigest = buildScriptCatalogSnapshot({ flow: savedFlow!, steps: [], version, assets: [] }).execution_digest;
+        outcome.status = result.data.status === "complete" ? "PASS" : "BLOCKED";
+        outcome.message = `Collector ${result.data.status}: ${result.data.comments.length} comment records.`;
+      } else {
+        for (const step of steps) { currentStep = step; resolvePayload(step.payload, flow); }
+        currentStep = undefined;
+        let allVerified = true, stopped = false;
+        await playSequential(steps, async step => {
+          currentStep = step;
+          try {
+            const results = await runtime.test(step.id, step.version, undefined, batchId);
+            if (results.some(result => result.status !== "VERIFIED")) allVerified = false;
+            // Capture on failure before progress, cleanup or any further Browser operation.
+            if (results.some(result => !result.ok)) await screenshot();
+            window.webContents.send("creator:shortcut-result", results);
+            return results;
+          } catch (error) { await screenshot(); throw error; }
+        }, (step, progress) => {
+          const entry = outcome.steps!.find(entry => entry.stepId === step.id)!;
+          entry.status = progress.status === "running" ? "RUNNING" : progress.status === "blocked" ? "BLOCKED"
+            : progress.status === "fail" ? "ERROR" : progress.status === "skipped" ? "SKIPPED"
+            : progress.resultStatus === "ACTION_SENT" ? "ACTION_SENT" : "PASS";
+          entry.message = progress.message; entry.runtimeStatus = progress.resultStatus;
+          entry.error = progress.error;
+          outcome.message = `${step.name}: ${progress.message}`;
+          if (["blocked", "fail"].includes(progress.status)) {
+            stopped = true;
+            Object.assign(outcome, { status: entry.status, message: progress.message,
+              stepId: step.id, stepName: step.name, version: step.version, error: progress.error });
+          }
+          publish();
+        }, undefined, async (previous, next) => { currentStep = next; await delayBetweenSteps(batchId!, previous, next); });
+        if (!stopped) Object.assign(outcome, { status: !steps.length ? "SKIPPED" : allVerified ? "PASS" : "ACTION_SENT",
+          message: !steps.length ? "Scenario chưa có Step đã lưu; không gửi thao tác."
+            : allVerified ? "Runtime xác nhận các Step đã lưu. Hãy tự kiểm tra kết quả nghiệp vụ trên website."
+            : "Đã gửi thao tác; cần kiểm tra website. Chưa xác nhận hoàn tất nghiệp vụ." });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       Object.assign(outcome, { status: /START_URL_REQUIRED|variable|Default Pattern|type mismatch|Viewport|Zoom|không thuộc flow|không hợp lệ|Invalid Step|Match To|Ghim version|orphan Variable|thiếu OCR|→ Step |Start URL/i.test(message) || !contextReady ? "BLOCKED" : "ERROR",
@@ -1193,6 +1214,11 @@ async function boot() {
     // Demo attach ships available ROI assets only — never invent missing files / never block on Step health.
     const { assets } = await collectScriptAssets(flow, steps, assetDir);
     const executionDigest = buildScriptCatalogSnapshot({ flow, steps, version: scriptVersion, assets, videoDemo: undefined }).execution_digest;
+    const collector = flow.resultType === "collection" && flow.collectionType === "known_post_v1";
+    if ((collector || result.collection) &&
+        (!collector || result.collection?.status !== "complete" || result.collectionExecutionDigest !== executionDigest)) {
+      throw new Error("VIDEO_DEMO: re-run the current Collector package to capture a complete result.");
+    }
     const recordingAbs = path.join(dataPath, "test-runs", caseId, runId, "recording.webm");
     const thumbAbs = path.join(dataPath, "test-runs", caseId, runId, "recording-thumb.jpg");
     let videoBuf: Buffer, thumbBuf: Buffer;
