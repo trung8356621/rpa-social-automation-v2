@@ -377,6 +377,7 @@ function Creator() {
   const [action, setAction] = useDraft<Action>("action", "CLICK_TARGET");
   const [name, setName] = useDraft("name", "");
   const [delta, setDelta] = useDraft("delta", -400);
+  const [writeScope, setWriteScope] = useState({ enabled: false, permalink: "", postId: "", parentId: "" });
   const [inputMethod, setInputMethod] = useDraft<"keyboard" | "clipboard">(
     "inputMethod",
     "keyboard",
@@ -527,6 +528,7 @@ function Creator() {
     void setEditorOpen(true).catch((e) => setMessage(String(e)));
   }
   function resetStepDraft() {
+    setWriteScope({ enabled: false, permalink: "", postId: "", parentId: "" });
     setSelected(undefined);
     setVariableId("");
     setQuickTagRows(5);
@@ -720,6 +722,11 @@ function Creator() {
     setName(step.name);
     setAction(step.payload.action);
     setVariableId(step.payload.variableId || "");
+    const identity = step.payload.writeIdentity;
+    const showRef = (value?: string | { variable: string } | null) =>
+      typeof value === "string" ? value : value ? "{{" + value.variable + "}}" : "";
+    setWriteScope({ enabled: Boolean(identity), permalink: showRef(identity?.permalink),
+      postId: showRef(identity?.postId), parentId: showRef(identity?.parentId) });
     setInputMethod(step.payload.inputMethod ?? "keyboard");
     setDelta(step.payload.deltaY ?? -400);
     setQuickTagRows(step.payload.quickTagRows ?? 5);
@@ -750,8 +757,18 @@ function Creator() {
     if (action === "UPLOAD_FILE") return { action, variableId: variableId || undefined,
       ...(!variableId && base?.files ? { files: base.files } : {}), target,
       method: base?.method ?? "auto", threshold: base?.threshold ?? 0.96, timeoutMs: base?.timeoutMs ?? 3000 };
+    const ref = (input: string) => {
+      const key = input.trim().match(/^\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}$/)?.[1];
+      return key ? { variable: key } : input.trim();
+    };
     return {
       action,
+      ...(writeScope.enabled && (action === "CLICK_AND_TYPE" || action === "CLICK_TARGET") ? {
+        writeIdentity: {
+          version: 1 as const, permalink: ref(writeScope.permalink), postId: ref(writeScope.postId),
+          parentId: writeScope.parentId.trim() ? ref(writeScope.parentId) : null,
+        },
+      } : {}),
       ...(["TYPE_ONLY", "CLICK_AND_TYPE"].includes(action)
         ? { variableId: variableId || undefined, ...(!variableId && base?.text ? { text: base.text } : {}), inputMethod }
         : {}),
@@ -2858,6 +2875,27 @@ function Creator() {
 
                     </>}
                   />}
+                  {(action === "CLICK_AND_TYPE" || action === "CLICK_TARGET") && (
+                    <fieldset disabled={locked}>
+                      <legend>Danh tính trước khi ghi</legend>
+                      <label>
+                        <input type="checkbox" checked={writeScope.enabled}
+                          onChange={e => setWriteScope({ ...writeScope, enabled: e.currentTarget.checked })} />
+                        {action === "CLICK_TARGET" ? "Kiểm trước khi submit" : "Kiểm trước khi nhập"}
+                      </label>
+                      {writeScope.enabled && (
+                        <>
+                          <label>Permalink<input value={writeScope.permalink}
+                            onChange={e => setWriteScope({ ...writeScope, permalink: e.currentTarget.value })} /></label>
+                          <label>Post ID<input value={writeScope.postId}
+                            onChange={e => setWriteScope({ ...writeScope, postId: e.currentTarget.value })} /></label>
+                          <label>Parent ID (reply)<input value={writeScope.parentId}
+                            onChange={e => setWriteScope({ ...writeScope, parentId: e.currentTarget.value })} /></label>
+                          <p className="hint">Nhập giá trị cố định hoặc biến dạng {"{{key}}"}.</p>
+                        </>
+                      )}
+                    </fieldset>
+                  )}
                   {["TYPE_ONLY", "CLICK_AND_TYPE"].includes(action) && (
                     <>
                       <label>

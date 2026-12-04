@@ -1,3 +1,4 @@
+import { bindWriteIdentity, identityProbe, WRITE_IDENTITY_ERROR, type WriteIdentity } from "../shared/write-identity.js";
 import {
   WebContentsView,
   type WebContents,
@@ -491,6 +492,17 @@ export class BrowserCore {
     const b = this.captures.get(id);
     if (!b) throw new Error("Ảnh đã hết hạn; chụp lại.");
     return b;
+  }
+  async verifyWriteIdentity(identity: WriteIdentity, action: string, x: number, y: number, focused = false) {
+    const wc = this.view.webContents;
+    const zoom = wc.getZoomFactor();
+    const point = imageToInput(x, y, this.bounds.width, this.bounds.height, this.bounds);
+    const phase = focused ? "focused-input" : action === "CLICK_TARGET" ? "submit" : "input-hit";
+    const bound = bindWriteIdentity(identity, action, {});
+    const ok = await wc.executeJavaScriptInIsolatedWorld(1003, [{
+      code: identityProbe(bound, { x: point.x / zoom, y: point.y / zoom }, phase),
+    }]).catch(() => false);
+    if (ok !== true || wc !== this.view.webContents) throw new Error(WRITE_IDENTITY_ERROR);
   }
   click(x: number, y: number) {
     if (!this.visible || !this.window.isVisible() || this.window.isMinimized())

@@ -1,3 +1,4 @@
+import type { WriteIdentity } from "./write-identity.js";
 import type { V3Request } from "./admin-v3.js";
 import type { NetworkSettings, NetworkRunSettings } from "./network-mode.js";
 import type {
@@ -124,6 +125,7 @@ export type VisualTarget = {
 };
 export type Payload = {
   action: Action;
+  writeIdentity?: WriteIdentity;
   variableId?: string;
   /** Number of complete, equally sized visible rows in the cropped ROI. */
   quickTagRows?: number;

@@ -1,3 +1,4 @@
+import { validateWriteIdentity } from "../shared/write-identity.js";
 import {
   resolvePayload,
   validateVariables,
@@ -51,6 +52,11 @@ const TARGET_ACTIONS = [
 ] as const;
 
 function validatePayloadInternal(p: Payload, allowDraft: boolean) {
+  if (p?.writeIdentity !== undefined) {
+    validateWriteIdentity(p.writeIdentity, p.action);
+    if (p.targetSource === "recovery_runtime" || p.inputMethod === "clipboard")
+      throw new Error("WRITE_IDENTITY_UNVERIFIED");
+  }
   if (!p || !(SUPPORTED_ACTIONS as readonly string[]).includes(p.action))
     throw new Error("Action không hỗ trợ.");
   if (p.action === "SLEEP" && p.target)

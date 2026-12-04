@@ -1,3 +1,4 @@
+import { bindWriteIdentity } from "./write-identity.js";
 import type { Flow, Payload, Variable, StepGroup } from "./contracts.js";
 export const slugify = (s: string) =>
   s
@@ -8,6 +9,10 @@ export const slugify = (s: string) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "") || "group";
 export function resolvePayload(p: Payload, f: Flow): Payload {
+  if (p.writeIdentity !== undefined) {
+    const values = Object.fromEntries((f.variables ?? []).map(v => [v.key, f.defaultPattern?.values[v.id]]));
+    p = { ...p, writeIdentity: bindWriteIdentity(p.writeIdentity, p.action, values) };
+  }
   if (!["TYPE_ONLY", "CLICK_AND_TYPE", "UPLOAD_FILE", "QUICK_TAG"].includes(p.action))
     return p;
   const v = f.variables?.find((v) => v.id === p.variableId),

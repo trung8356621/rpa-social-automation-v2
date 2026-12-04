@@ -649,6 +649,8 @@ export class Runtime {
           const clickEditable = focusBefore
             ? await this.browser.activeElementMeta({ x: match.x, y: match.y })
             : undefined;
+          if (payload.writeIdentity !== undefined)
+            await this.browser.verifyWriteIdentity(payload.writeIdentity, payload.action, match.x, match.y);
           this.browser.click(match.x, match.y);
           this.onClick?.(match.x, match.y);
           clickSent = true;
@@ -672,6 +674,8 @@ export class Runtime {
                 tag: settle.tag,
                 elapsedMs: settle.elapsedMs,
               });
+            if (payload.writeIdentity !== undefined)
+              await this.browser.verifyWriteIdentity(payload.writeIdentity, payload.action, match.x, match.y, true);
             input = await this.browser.typeOnly(
               payload.text!,
               payload.inputMethod,

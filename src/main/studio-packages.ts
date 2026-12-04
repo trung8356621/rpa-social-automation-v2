@@ -51,7 +51,7 @@ function validateSnapshot(snapshot: Snapshot) {
   for (const step of snapshot.steps) {
     keys(step, ["id", "version", "name", "createdAt", "payload"]);
     if (typeof step.name !== "string" || typeof step.createdAt !== "string") throw new Error("STEP_SCHEMA");
-    keys(step.payload, ["action", "variableId", "quickTagRows", "sleepMs", "inputMethod", "target", "method", "deltaY", "timeoutMs", "threshold"]);
+    keys(step.payload, ["action", "writeIdentity", "variableId", "quickTagRows", "sleepMs", "inputMethod", "target", "method", "deltaY", "timeoutMs", "threshold"]);
     validatePayload(step.payload);
     const p = step.payload;
     if (["TYPE_ONLY", "CLICK_AND_TYPE", "UPLOAD_FILE", "QUICK_TAG"].includes(p.action)) {

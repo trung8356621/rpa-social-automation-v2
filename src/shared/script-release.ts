@@ -146,7 +146,8 @@ function mapStepPayloads(
       id: step.id,
       version: step.version,
       name: step.name,
-      action: p.action,
+      action: p.writeIdentity === undefined ? p.action : `${p.action}_SCOPED`,
+      ...(p.writeIdentity !== undefined ? { writeIdentity: p.writeIdentity } : {}),
       // Prefer stable id; keep variable_key for older SEO-OPS readers.
       ...(p.variableId ? { variableId: p.variableId } : {}),
       ...(variable ? { variable_key: variable.key } : {}),
