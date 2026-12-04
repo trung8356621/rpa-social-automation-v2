@@ -2178,7 +2178,7 @@ async function boot() {
               containerCrop = { x: left, y: top, width, height };
             }
           }
-          const rawResult = await localOcr.recognize(buf);
+          const rawResult = await localOcr.recognizeTarget(buf);
           if (cropOffset && (cropOffset.x > 0 || cropOffset.y > 0)) {
             return {
               ...rawResult,

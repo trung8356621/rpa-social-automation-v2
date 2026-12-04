@@ -1,5 +1,5 @@
 import Tesseract from "tesseract.js";
-import type { Worker, Bbox } from "tesseract.js";
+import type { Worker, Bbox, RecognizeOptions, PSM as PageSegMode } from "tesseract.js";
 import sharp from "sharp";
 import { createRequire } from "node:module";
 import { copyFile, mkdir } from "node:fs/promises";
@@ -54,13 +54,17 @@ export class LocalOcr implements OcrEngine {
     })();
     return this.ready;
   }
-  async recognize(image: Buffer): Promise<OcrResult> {
+  recognizeTarget(image: Buffer): Promise<OcrResult> {
+    return this.recognize(image, { target: true });
+  }
+
+  async recognize(image: Buffer, options?: { target: boolean }): Promise<OcrResult> {
     if (this.busy) throw new Error("OCR đang bận; đợi tác vụ hiện tại.");
     this.busy = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        this.read(image),
+        this.read(image, options?.target ?? false),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error("OCR local timeout sau 30 giây.")),
@@ -81,11 +85,16 @@ export class LocalOcr implements OcrEngine {
       this.busy = false;
     }
   }
-  private async read(image: Buffer): Promise<OcrResult> {
+  private async read(image: Buffer, target: boolean): Promise<OcrResult> {
     const { width, height } = await sharp(image).metadata();
     if (!width || !height || width > 1024 || height > 16384)
       throw new Error("OCR_IMAGE_SIZE: ảnh cần rộng ≤1024 và cao ≤16384 pixel.");
-    if (height <= 560) return this.readRegion(image);
+    if (height <= 560) {
+      const result = await this.readRegion(image);
+      if (!target || result.text || result.segments.length) return result;
+      // Sparse layout detection can skip isolated button labels in a tight ROI.
+      return this.readRegionOnce(image, width, height, PSM.SINGLE_LINE);
+    }
     // Overlapping strips retain lines crossing a boundary. Only strip offsets are
     // added to boxes: these remain screenshot viewport coordinates, never scrollTop.
     const segments: OcrSegment[] = [];
@@ -163,6 +172,7 @@ export class LocalOcr implements OcrEngine {
     image: Buffer,
     width: number,
     height: number,
+    mode: PageSegMode = PSM.SPARSE_TEXT,
   ): Promise<OcrResult> {
     const scale = 2;
     // Keep grayscale after upscale, but do not normalize: sharp.normalize() can
@@ -174,11 +184,11 @@ export class LocalOcr implements OcrEngine {
       .png()
       .toBuffer();
     const worker = await this.getWorker();
-    const { data } = await worker.recognize(
-      pixels,
-      {},
-      { text: true, blocks: true },
-    );
+    // Tesseract accepts per-job engine parameters in addition to RecognizeOptions.
+    const options: Partial<RecognizeOptions> & { tessedit_pageseg_mode: PageSegMode } = {
+      tessedit_pageseg_mode: mode,
+    };
+    const { data } = await worker.recognize(pixels, options, { text: true, blocks: true });
     const segments: OcrSegment[] = [];
     const box = (b: Bbox): Rect => {
       const x = Math.max(0, Math.floor(b.x0 / scale)),

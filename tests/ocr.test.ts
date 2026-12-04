@@ -11,6 +11,22 @@ import {
 import { Store, validatePayload } from "../src/main/storage.js";
 import type { OcrResult, VisualTarget } from "../src/shared/contracts.js";
 after(() => localOcr.close());
+test("target OCR reads an isolated short dark button label with ROI-relative boxes", async () => {
+  const png = await sharp(Buffer.from(`
+    <svg xmlns="http://www.w3.org/2000/svg" width="65" height="39">
+      <rect width="65" height="39" fill="#111"/>
+      <rect x="1" y="1" width="63" height="36" rx="9" fill="#111" stroke="#373737"/>
+      <text x="32.5" y="25" text-anchor="middle" fill="#f3f3f3"
+        font-family="Arial, sans-serif" font-size="14" font-weight="bold">Send</text>
+    </svg>
+  `)).png().toBuffer();
+  const result = await localOcr.recognizeTarget(png);
+  assert.equal(result.text, "Send");
+  const line = result.segments.find((segment) => segment.kind === "line");
+  assert.ok(line);
+  assert.ok(line.bbox.x + line.bbox.width <= 65);
+  assert.ok(line.bbox.y + line.bbox.height <= 39);
+});
 const selection: NonNullable<VisualTarget["ocr"]> = {
   text: "Tạo bài viết",
   kind: "line",
