@@ -1924,7 +1924,7 @@ async function boot() {
               type: "question",
               title: "QA Bridge",
               message: "Bật QA Bridge cho phiên Creator hiện tại?",
-              detail: "Chỉ dành cho fixture loopback. Bridge cấp thông tin xác thực tạm thời.",
+              detail: "Cho phép AI đọc và lưu bản nháp Creator, chụp vùng trên browser session hiện tại và đọc OCR trong thời hạn Bridge. Thực thi và publish vẫn cần xác nhận riêng và chỉ chạy trên loopback. Tắt Bridge để thu hồi quyền.",
               buttons: ["Hủy", "Bật QA Bridge"],
               defaultId: 0,
               cancelId: 0,

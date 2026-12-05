@@ -25,7 +25,7 @@ const tools = [
   ["creator_update_script", "Update the current Script's Action Tag or Path inputs.", obj({...revision,actionTagKey:str,pathInputValues:{type:"object",additionalProperties:str}}, ["flowId","revision"])],
   ["creator_save_step", "Append a Step or save a new version of an existing Step in the current Script.", obj({...revision,stepId:str,name:str,payload,targetId:str}, ["flowId","revision","name","payload"])],
   ["creator_reorder_steps", "Reorder all Steps of the current Script.", obj({...revision,stepIds:{type:"array",items:str}})],
-  ["creator_capture_target", "Capture a visual ROI from the active browser. A Live capture requires native Owner approval.", obj({...revision,roi:rect})],
+  ["creator_capture_target", "Capture a visual ROI in the browser session approved when the Owner enabled the bridge.", obj({...revision,roi:rect})],
   ["creator_target_ocr", "Return OCR candidates for this bridge's captured target. Confirm OCR in Creator UI.", obj({...revision,targetId:str})],
   ["creator_set_variables", "Set the current Script's variable definitions. File inputs bind by variable id.", obj({...revision,variables:{type:"array",items:variable}})],
   ["creator_set_variable_values", "Set default text or numeric inputs; choose media for a file variable through the native Owner file picker.", obj({
@@ -61,7 +61,7 @@ const workflow = {
   notes: [
     "Read creator_context before editing. Reuse its Script for the next logical Step.",
     "Create a Script only for a new reusable workflow and bind to an existing Action Tag. Set default values by variable ID; the Owner chooses media through the native picker.",
-    "Capture visually from the active viewport. On Live, obtain native Owner approval for each crop; OCR reads only that approved crop.",
+    "Capture visually from the active viewport in the browser session approved at bridge enable. OCR reads only bridge-captured crops.",
     "Authoring and saving Live drafts does not grant permission to execute a Step or Test Lab on Live. Browser input tools retain their separate allowlist.",
     "Follow the saved Script revision. Read it again after each mutation.",
     "Use the existing Step Test and Test Lab. To publish, review the native recording and select Use as Script Demo in Creator UI.",
@@ -103,6 +103,7 @@ export type CreatorAuthoringAdapter = {
   registryEndpoint(): string;
 };
 export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:QaBridgeSecurity) {
+  const captureSessionId=adapter.state().activeBrowserSessionId;
   const targets=new Map<string,{target:VisualTarget;flowId:string;browserKey:string}>();
   let busy=false;
   function active() {
@@ -140,6 +141,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
     return requireLoopback(active().state.url);
   }
   async function call(name:string,args:Record<string,unknown>) {
+    security.assertFreshSession();
     const spec=tools.find(t=>t.name===name);
     if (!spec) throw Error("UNKNOWN_TOOL");
     check(args,spec.inputSchema,"arguments");
@@ -156,18 +158,21 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
     try {
       const creating=name==="creator_create_script";
       const current=creating?null:readFlow(args);
-      const confirm=async(detail:string)=>{
-        adapter.assertWritable();
-        if (!await adapter.confirm(spec.description,detail)) throw Error("OWNER_CONFIRMATION_REQUIRED");
+      const assertAuthoring=()=>{
         security.assertFreshSession();
         adapter.assertWritable();
         if (current) readFlow(args);
         else if (!(adapter.state().actionTags??[]).some(tag=>tag.tag_key===args.actionTagKey)) throw Error("UNKNOWN_ACTION_TAG");
       };
+      const confirmExecution=async(detail:string)=>{
+        assertAuthoring();
+        if (!await adapter.confirm(spec.description,detail)) throw Error("OWNER_CONFIRMATION_REQUIRED");
+        assertAuthoring();
+      };
       const tagKey=args.actionTagKey as string|undefined;
       if (tagKey && !(adapter.state().actionTags??[]).some(t=>t.tag_key===tagKey)) throw Error("UNKNOWN_ACTION_TAG");
       if (creating) {
-        await confirm(`${args.name} · ${tagKey}`);
+        assertAuthoring();
         await adapter.command({type:"newFlow",name:String(args.name),actionTagKey:tagKey});
         return context();
       }
@@ -179,7 +184,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
       };
       switch(name) {
         case "creator_update_script":
-          await confirm(flow.name);
+          assertAuthoring();
           await adapter.command({type:"updateFlowMetadata",actionTagKey:tagKey,pathInputValues:args.pathInputValues as Record<string,string>|undefined});
           return context();
         case "creator_capture_target": {
@@ -189,16 +194,12 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           const url=parseWebPage(active().state.url);
           const browserKey=adapter.browserKey();
           const checkCaptureContext=()=>{
-            security.assertFreshSession();
-            readFlow(args);
-            adapter.assertWritable();
+            assertAuthoring();
+            if (active().state.activeBrowserSessionId!==captureSessionId) throw Error("AUTHORING_SESSION_CHANGED: re-enable the bridge in the intended browser session.");
             if (active().state.appPage!=="creator" || browserKey!==adapter.browserKey()) throw Error("STALE_BROWSER");
           };
           if (isLoopback(url)) security.assertUrlAllowed(url.href);
-          else {
-            await confirm(`Capture one selected region from ${url.origin}. This does not authorize browser input or execution.`);
-            checkCaptureContext();
-          }
+          checkCaptureContext();
           const image=await adapter.command({type:"capture"}) as {id:string};
           checkCaptureContext();
           const result=await adapter.command({type:"crop",captureId:image.id,roi:args.roi as Rect}) as VisualTarget & {dataUrl:string};
@@ -223,7 +224,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           if (args.targetId) stepPayload.target=knownTarget(args.targetId);
           else if (previous) stepPayload.target=previous.target;
           validatePayload(stepPayload);
-          await confirm(`${flow.name} · ${String(args.name)} · ${stepPayload.action}`);
+          assertAuthoring();
           if (args.targetId) knownTarget(args.targetId);
           await adapter.command({type:"saveStep",id:stepId,name:String(args.name),payload:stepPayload});
           return context();
@@ -231,12 +232,12 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
         case "creator_reorder_steps": {
           const stepIds=args.stepIds as string[];
           if (stepIds.length!==flow.steps.length||new Set(stepIds).size!==stepIds.length||stepIds.some(id=>!flow.steps.some(s=>s.id===id))) throw Error("INVALID_STEP_ORDER");
-          await confirm(flow.name);
+          assertAuthoring();
           await adapter.command({type:"organize",groups:flow.groups??[],stepIds});
           return context();
         }
         case "creator_set_variables":
-          await confirm(flow.name);
+          assertAuthoring();
           await adapter.command({type:"variables",variables:args.variables as Variable[],values:flow.defaultPattern?.values??{},placeholders:flow.placeholders});
           return context();
         case "creator_set_variable_values": {
@@ -255,7 +256,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           }
           if (args.fileVariableId && (!fileVariable || !["file","files"].includes(fileVariable.type)))
             throw Error("FILE_VARIABLE_REQUIRED");
-          await confirm(flow.name);
+          assertAuthoring();
           if (fileVariable) {
             const chosen=await adapter.command({type:"pickUploadFiles"}) as string[]|undefined;
             security.assertFreshSession();
@@ -274,7 +275,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           if (!step) throw Error("UNKNOWN_STEP");
           const browserKey=adapter.browserKey();
           const url=assertBrowser();
-          await confirm(`${flow.name} · ${step.name} · ${step.payload.action} · ${url.origin}`);
+          await confirmExecution(`${flow.name} · ${step.name} · ${step.payload.action} · ${url.origin}`);
           assertBrowser();
           if (browserKey!==adapter.browserKey()) throw Error("STALE_BROWSER");
           const result=await adapter.command({type:"test",stepId:step.id,version:step.version}) as {ok:boolean;status?:string}[];
@@ -288,7 +289,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           if (flow.resultType==="collection") throw Error("COLLECTOR_TEST_LAB_USE_CREATOR_UI");
           const target=requireLoopback(item.startUrl);
           if (assertBrowser().origin!==target.origin) throw Error("TEST_CASE_BROWSER_ORIGIN_MISMATCH");
-          await confirm(`${flow.name} · ${item.name} · ${target.origin}`);
+          await confirmExecution(`${flow.name} · ${item.name} · ${target.origin}`);
           readFlow(args);
           const guard=()=>{
             const currentCase=adapter.state().testLab?.cases.find(entry=>entry.id===item.id);
@@ -308,7 +309,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           const registry=adapter.registryEndpoint();
           const endpoint=requireLoopback(registry);
           requireLoopback(flow.startUrl??"");
-          await confirm(`${flow.name} · Registry ${endpoint.origin}`);
+          await confirmExecution(`${flow.name} · Registry ${endpoint.origin}`);
           if (adapter.registryEndpoint()!==registry)
             throw Error("REGISTRY_ENDPOINT_CHANGED");
           if (adapter.state().scenarioDemos?.[flow.id]?.status!=="ready") throw Error("SCRIPT_DEMO_REQUIRED");
