@@ -25,9 +25,13 @@ const tools = [
   ["creator_update_script", "Update the current Script's Action Tag or Path inputs.", obj({...revision,actionTagKey:str,pathInputValues:{type:"object",additionalProperties:str}}, ["flowId","revision"])],
   ["creator_save_step", "Append a Step or save a new version of an existing Step in the current Script.", obj({...revision,stepId:str,name:str,payload,targetId:str}, ["flowId","revision","name","payload"])],
   ["creator_reorder_steps", "Reorder all Steps of the current Script.", obj({...revision,stepIds:{type:"array",items:str}})],
-  ["creator_capture_target", "Capture and crop the current allowed browser viewport at a supplied ROI.", obj({...revision,roi:rect})],
+  ["creator_capture_target", "Capture a visual ROI from the active browser. A Live capture requires native Owner approval.", obj({...revision,roi:rect})],
   ["creator_target_ocr", "Return OCR candidates for this bridge's captured target. Confirm OCR in Creator UI.", obj({...revision,targetId:str})],
   ["creator_set_variables", "Set the current Script's variable definitions. File inputs bind by variable id.", obj({...revision,variables:{type:"array",items:variable}})],
+  ["creator_set_variable_values", "Set default text or numeric inputs; choose media for a file variable through the native Owner file picker.", obj({
+    ...revision, textValues:{type:"object",additionalProperties:{type:"string"}},
+    numericValues:{type:"object",additionalProperties:num},fileVariableId:str,
+  }, ["flowId","revision"])],
   ["creator_validate_script", "Read Creator Script Health validation (the same workspace report as Creator UI).", obj(revision)],
   ["creator_test_step", "Run native Creator Step Test on the current loopback page after Owner confirmation.", obj({...revision,stepId:str})],
   ["creator_test_lab", "List native Test Cases, or run a saved loopback case after Owner confirmation.", obj({...revision,caseId:str}, ["flowId","revision"])],
@@ -56,8 +60,9 @@ const workflow = {
   hierarchy: ["Site", "Path", "Action Tag", "Script", "Step"],
   notes: [
     "Read creator_context before editing. Reuse its Script for the next logical Step.",
-    "Create a Script only for a new reusable workflow and bind to an existing Action Tag.",
-    "Capture visually from the active viewport. Use a crop with enough context to distinguish matching controls.",
+    "Create a Script only for a new reusable workflow and bind to an existing Action Tag. Set default values by variable ID; the Owner chooses media through the native picker.",
+    "Capture visually from the active viewport. On Live, obtain native Owner approval for each crop; OCR reads only that approved crop.",
+    "Authoring and saving Live drafts does not grant permission to execute a Step or Test Lab on Live. Browser input tools retain their separate allowlist.",
     "Follow the saved Script revision. Read it again after each mutation.",
     "Use the existing Step Test and Test Lab. To publish, review the native recording and select Use as Script Demo in Creator UI.",
     "A sent action is not proof of a business result. Preserve the existing Test Lab demo and release validation.",
@@ -117,11 +122,16 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
     if (!curr.flow || curr.flow.id!==args.flowId || curr.revision!==args.revision) throw Error("STALE_SCRIPT: read creator_context again.");
     return {...curr,flow:curr.flow};
   };
-  function requireLoopback(url:string) {
+  function parseWebPage(url:string) {
     let parsed:URL;
-    try { parsed=new URL(url); } catch { throw Error("LOOPBACK_REQUIRED"); }
-    if (!["http:","https:"].includes(parsed.protocol)||!["127.0.0.1","localhost"].includes(parsed.hostname)
-      ||parsed.username||parsed.password) throw Error("LOOPBACK_REQUIRED");
+    try { parsed=new URL(url); } catch { throw Error("HTTP_PAGE_REQUIRED"); }
+    if (!["http:","https:"].includes(parsed.protocol)||parsed.username||parsed.password) throw Error("HTTP_PAGE_REQUIRED");
+    return parsed;
+  }
+  const isLoopback=(url:URL)=>["127.0.0.1","localhost"].includes(url.hostname);
+  function requireLoopback(url:string) {
+    const parsed=parseWebPage(url);
+    if (!isLoopback(parsed)) throw Error("LOOPBACK_REQUIRED");
     security.assertUrlAllowed(url);
     return parsed;
   }
@@ -173,23 +183,33 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           await adapter.command({type:"updateFlowMetadata",actionTagKey:tagKey,pathInputValues:args.pathInputValues as Record<string,string>|undefined});
           return context();
         case "creator_capture_target": {
-          assertBrowser();
+          security.assertFreshSession();
           adapter.assertWritable();
           if (active().state.appPage!=="creator") throw Error("CREATOR_WORKSPACE_REQUIRED");
+          const url=parseWebPage(active().state.url);
           const browserKey=adapter.browserKey();
+          const checkCaptureContext=()=>{
+            security.assertFreshSession();
+            readFlow(args);
+            adapter.assertWritable();
+            if (active().state.appPage!=="creator" || browserKey!==adapter.browserKey()) throw Error("STALE_BROWSER");
+          };
+          if (isLoopback(url)) security.assertUrlAllowed(url.href);
+          else {
+            await confirm(`Capture one selected region from ${url.origin}. This does not authorize browser input or execution.`);
+            checkCaptureContext();
+          }
           const image=await adapter.command({type:"capture"}) as {id:string};
-          assertBrowser();
-          readFlow(args);
-          adapter.assertWritable();
-          if (browserKey!==adapter.browserKey()) throw Error("STALE_BROWSER");
+          checkCaptureContext();
           const result=await adapter.command({type:"crop",captureId:image.id,roi:args.roi as Rect}) as VisualTarget & {dataUrl:string};
+          checkCaptureContext();
           const {dataUrl,...target}=result;
           if (targets.size>=24) targets.delete(targets.keys().next().value!);
           targets.set(result.asset,{target,flowId:flow.id,browserKey});
           return {targetId:result.asset,roi:target.roi,image:dataUrl};
         }
         case "creator_target_ocr":
-          assertBrowser();
+          security.assertFreshSession();
           return adapter.command({type:"ocrTarget",asset:knownTarget(args.targetId).asset});
         case "creator_save_step": {
           const stepId=args.stepId as string|undefined;
@@ -219,6 +239,35 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           await confirm(flow.name);
           await adapter.command({type:"variables",variables:args.variables as Variable[],values:flow.defaultPattern?.values??{},placeholders:flow.placeholders});
           return context();
+        case "creator_set_variable_values": {
+          const variables=flow.variables??[];
+          const values={...flow.defaultPattern?.values};
+          const textValues=(args.textValues??{}) as Record<string,string>;
+          const numericValues=(args.numericValues??{}) as Record<string,number>;
+          const fileVariable=variables.find(v=>v.id===args.fileVariableId);
+          for (const [id,value] of Object.entries(textValues)) {
+            if (!variables.some(v=>v.id===id&&v.type==="text")) throw Error("TEXT_VARIABLE_REQUIRED");
+            values[id]=value;
+          }
+          for (const [id,value] of Object.entries(numericValues)) {
+            if (!variables.some(v=>v.id===id&&(v.type==="number"||v.type==="integer"))) throw Error("NUMERIC_VARIABLE_REQUIRED");
+            values[id]=value;
+          }
+          if (args.fileVariableId && (!fileVariable || !["file","files"].includes(fileVariable.type)))
+            throw Error("FILE_VARIABLE_REQUIRED");
+          await confirm(flow.name);
+          if (fileVariable) {
+            const chosen=await adapter.command({type:"pickUploadFiles"}) as string[]|undefined;
+            security.assertFreshSession();
+            adapter.assertWritable();
+            readFlow(args);
+            if (!chosen?.length || (fileVariable.type==="file"&&chosen.length!==1))
+              throw Error("FILE_SELECTION_REQUIRED");
+            values[fileVariable.id]=fileVariable.type==="file"?chosen[0]:chosen;
+          }
+          await adapter.command({type:"variables",variables,values,placeholders:flow.placeholders});
+          return context();
+        }
         case "creator_validate_script": return adapter.command({type:"scriptHealthScan"});
         case "creator_test_step": {
           const step=current!.steps.find(s=>s?.id===args.stepId);
