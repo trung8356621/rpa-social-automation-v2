@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { CreatorEmbeddedBrowserMcpHost } from "./host.js";
+import type { createCreatorAuthoring } from "./authoring.js";
 import type { QaBridgeSecurity } from "./security.js";
 
 export type QaBridgeListener = {
@@ -14,6 +15,7 @@ export async function listenCreatorQaBridge(options: {
   host: CreatorEmbeddedBrowserMcpHost;
   security: QaBridgeSecurity;
   port: number;
+  authoring?: ReturnType<typeof createCreatorAuthoring>;
 }): Promise<QaBridgeListener> {
   const { host, security, port } = options;
   security.assertEnabled();
@@ -21,6 +23,17 @@ export async function listenCreatorQaBridge(options: {
   const httpServer: Server = createServer(async (req, res) => {
     try {
       security.assertAuth(req.headers.authorization);
+      if (req.url === "/mcp" && options.authoring) {
+        security.assertFreshSession();
+        if (req.headers.origin) { res.writeHead(403).end(); return; }
+        if (req.method !== "POST") { res.writeHead(405,{Allow:"POST"}).end(); return; }
+        const body = await readJsonBody(req) as RpcRequest | undefined;
+        const reply = await authoringRpc(options.authoring, security, body);
+        if (reply === undefined) { res.writeHead(202).end(); return; }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(reply));
+        return;
+      }
       if (req.method === "GET" && req.url === "/health") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
@@ -101,11 +114,57 @@ export async function listenCreatorQaBridge(options: {
 
 async function readJsonBody(req: import("node:http").IncomingMessage) {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  let bytes=0;
+  for await (const chunk of req) {
+    const data=Buffer.from(chunk);
+    bytes+=data.length;
+    if (bytes>256*1024) throw Error("REQUEST_TOO_LARGE");
+    chunks.push(data);
+  }
   if (!chunks.length) return undefined;
   const raw = Buffer.concat(chunks).toString("utf8");
   if (!raw.trim()) return undefined;
   return JSON.parse(raw) as { tool?: string; arguments?: Record<string, unknown> };
+}
+
+type RpcRequest = { jsonrpc?:string; id?:string|number|null; method?:string; params?:Record<string,unknown> };
+async function authoringRpc(
+  authoring:ReturnType<typeof createCreatorAuthoring>,
+  security:QaBridgeSecurity,
+  request:RpcRequest|undefined,
+) {
+  const reply={jsonrpc:"2.0",id:request?.id??null};
+  if (request?.jsonrpc!=="2.0" || typeof request.method!=="string")
+    return {...reply,error:{code:-32600,message:"Invalid request"}};
+  if (request.id===undefined) return undefined;
+  const params=request.params??{};
+  try {
+    switch(request.method) {
+      case "initialize":
+        return {...reply,result:{protocolVersion:"2025-03-26",serverInfo:{name:"creator-authoring",version:"1.0.0"},capabilities:{tools:{},resources:{}}}};
+      case "ping": return {...reply,result:{}};
+      case "tools/list": return {...reply,result:{tools:authoring.tools}};
+      case "resources/list": return {...reply,result:{resources:authoring.resources}};
+      case "resources/templates/list": return {...reply,result:{resourceTemplates:[]}};
+      case "resources/read": return {...reply,result:{contents:[authoring.readResource(params.uri)]}};
+      case "tools/call": {
+        const name=String(params.name??"");
+        if (!authoring.tools.some(t=>t.name===name)) return {...reply,error:{code:-32602,message:"Unknown tool"}};
+        let result;
+        try {
+          result=await authoring.call(name,(params.arguments??{}) as Record<string,unknown>);
+        } catch(error) {
+          await security.audit("authoring.call",{tool:name,ok:false});
+          return {...reply,result:{isError:true,content:[{type:"text",text:String((error as Error).message)}]}};
+        }
+        await security.audit("authoring.call",{tool:name,ok:true});
+        return {...reply,result:{content:[{type:"text",text:JSON.stringify(result)}]}};
+      }
+      default: return {...reply,error:{code:-32601,message:"Method not found"}};
+    }
+  } catch {
+    return {...reply,error:{code:-32602,message:"Invalid request parameters"}};
+  }
 }
 
 async function dispatchQaCall(

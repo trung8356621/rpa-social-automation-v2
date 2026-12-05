@@ -32,24 +32,7 @@ import {
 } from "../shared/geometry.js";
 import { validateVisualEnvironment } from "../shared/visual-environment.js";
 import { defaultNetworkSettings, validateNetworkSettings, type NetworkSettings } from "../shared/network-mode.js";
-const SUPPORTED_ACTIONS = [
-  "CLICK_TARGET",
-  "CLICK_AND_TYPE",
-  "UPLOAD_FILE",
-  "QUICK_TAG",
-  "TYPE_ONLY",
-  "WAIT_VERIFY",
-  "SCROLL",
-  "SLEEP",
-] as const;
-
-const TARGET_ACTIONS = [
-  "CLICK_TARGET",
-  "CLICK_AND_TYPE",
-  "UPLOAD_FILE",
-  "WAIT_VERIFY",
-  "QUICK_TAG",
-] as const;
+import { SUPPORTED_ACTIONS, TARGET_ACTIONS } from "../shared/authoring-actions.js";
 
 function validatePayloadInternal(p: Payload, allowDraft: boolean) {
   if (p?.writeIdentity !== undefined) {

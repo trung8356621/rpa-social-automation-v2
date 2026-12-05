@@ -7,6 +7,7 @@ import {
   CreatorEmbeddedBrowserMcpHost,
   type CreatorQaTabApi,
 } from "./host.js";
+import { createCreatorAuthoring, type CreatorAuthoringAdapter } from "./authoring.js";
 import { listenCreatorQaBridge, type QaBridgeListener } from "./server.js";
 
 export type CreatorQaBridgeHandle = {
@@ -33,6 +34,7 @@ export async function startCreatorEmbeddedBrowserMcp(options: {
   tabApi: CreatorQaTabApi;
   runtimeDir: string;
   runtimeOptIn?: boolean;
+  authoring?: CreatorAuthoringAdapter;
 }): Promise<CreatorQaBridgeHandle> {
   const port = Number(process.env.RPA_EMBEDDED_BROWSER_MCP_PORT || 18081);
   const ttlMs = Number(process.env.RPA_EMBEDDED_BROWSER_MCP_TTL_MS || 30 * 60 * 1000);
@@ -63,7 +65,8 @@ export async function startCreatorEmbeddedBrowserMcp(options: {
     options.getSessionLabel,
     options.tabApi,
   );
-  const listener = await listenCreatorQaBridge({ host, security, port });
+  const authoring = options.runtimeOptIn && options.authoring ? createCreatorAuthoring(options.authoring, security) : undefined;
+  const listener = await listenCreatorQaBridge({ host, security, port, authoring });
   const discoveryDir = qaBridgeDiscoveryDir();
   const discoveryPath = path.join(discoveryDir, `creator-${process.pid}.json`);
   let stopping: Promise<void> | undefined;
@@ -91,6 +94,7 @@ export async function startCreatorEmbeddedBrowserMcp(options: {
       instanceId: "creator-default",
       pid: process.pid,
       mcpUrl: listener.url,
+      ...(authoring ? { authoringMcpUrl: listener.url } : {}),
       healthUrl: listener.healthUrl,
       qaCallUrl: listener.qaCallUrl,
       port: listener.port,
@@ -116,6 +120,7 @@ export async function startCreatorEmbeddedBrowserMcp(options: {
           port: listener.port,
           healthUrl: listener.healthUrl,
           qaCallUrl: listener.qaCallUrl,
+          ...(authoring ? { authoringMcpUrl: listener.url } : {}),
           runtimePath,
           sessionId: security.sessionId,
           expiresAt: runtime.expiresAt,

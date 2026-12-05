@@ -245,6 +245,7 @@ function Creator() {
   function updateTabs(next: WorkspaceTab[]) { tabsRef.current = next; setTabs(next); }
 
   const [state, setState] = useDraft<State>("state");
+  const [authoringRevision] = useDraft<number>("authoringRevision");
   const [seoOpsAuthenticated, setSeoOpsAuthenticated] = useState(false);
   const seoOpsAuthenticatedRef = useRef(false);
   seoOpsAuthenticatedRef.current = seoOpsAuthenticated;
@@ -1690,6 +1691,22 @@ function Creator() {
   const anyDirty = editorDirty || tabs.some(tab => tabDirty(tab.id)) || Boolean(collectorEditor.current?.dirty);
   const dirtyRef = useRef(anyDirty);
   dirtyRef.current = anyDirty;
+  useEffect(() => {
+    if (shell) window.creator.writeDraft("authoringClean", !anyDirty && seoOpsAuthenticated);
+  }, [anyDirty, seoOpsAuthenticated]);
+  useEffect(() => {
+    if (!shell || !authoringRevision || !state?.flow || dirtyRef.current) return;
+    const flowId = state.flow.id;
+    const current = tabsRef.current.find(tab => tab.id === activeTabId);
+    resetStepDraft();
+    if (current?.flowId === flowId) return;
+    const existing = tabsRef.current.find(tab => tab.kind === "creator" && tab.flowId === flowId);
+    const tab = existing ?? { id: crypto.randomUUID(), kind: "creator" as const, flowId, sessionId: state.activeBrowserSessionId };
+    if (!existing) updateTabs([...tabsRef.current, tab]);
+    setActiveTabId(tab.id);
+    void changeAppPage("creator").catch(error => setMessage(String(error)));
+  }, [authoringRevision]);
+
   // Reuse the same Save/Discard confirmation for every dirty tab before leaving
   // the application. Inactive drafts must not disappear behind a clean active tab.
   useEffect(() => {

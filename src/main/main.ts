@@ -538,6 +538,32 @@ async function boot() {
       tabApi: qaTabApi,
       runtimeDir: path.join(dataPath, "qa-embedded-browser-mcp"),
       runtimeOptIn,
+      authoring: {
+        state: () => state(),
+        browserKey: () => JSON.stringify([activeSessionId, browser.view.webContents.id, browser.view.webContents.getURL()]),
+        assertWritable: () => {
+          isIdle();
+          assertNoCropOverlay("Creator Authoring");
+          if (closing || uiPlayAllRunId || draft.get("authoringClean")?.value !== true)
+            throw new Error("OWNER_DRAFT_OPEN: save or discard unsaved edits in Creator.");
+        },
+        confirm: async (message, detail) => (await dialog.showMessageBox(window, {
+          type: "question", title: "Creator Authoring MCP", message, detail,
+          buttons: ["Cancel", "Apply"], defaultId: 0, cancelId: 0,
+        })).response === 1,
+        registryEndpoint: () => store.setting("seoOpsBaseUrl") || "",
+        runCase: (id, guard) => runTestCase(id, guard),
+        command: async (command) => {
+          const result = await handleCreatorCommand({
+            sender: window.webContents, senderFrame: window.webContents.mainFrame,
+          }, command);
+          if (["newFlow", "updateFlowMetadata", "saveStep", "organize", "variables"].includes(command.type)) {
+            publishDraft("state", state());
+            publishDraft("authoringRevision", revision);
+          }
+          return result;
+        },
+      },
     });
     try {
       qaBrowserMcp = await qaBridgeStartup;
@@ -682,7 +708,9 @@ async function boot() {
       });
   });
   ipcMain.on("creator:draft", (event, request) => {
-    if (!trusted(event) || !request || !keys.has(request.key)) {
+    if (!trusted(event) || !request || !keys.has(request.key) ||
+        (request.write && (request.key === "authoringRevision" ||
+          (request.key === "authoringClean" && event.sender !== window.webContents)))) {
       event.returnValue = null;
       return;
     }
@@ -959,7 +987,7 @@ async function boot() {
     await new Promise(resolve => setTimeout(resolve, delayMs));
     logMainEvent(runDir, "play-all-transition-end", { ...context, elapsedMs: Date.now() - startedAt });
   }
-  async function runTestCase(id: string) {
+  async function runTestCase(id: string, executionGuard?: () => void) {
     isIdle();
     if (uiPlayAllRunId) throw new Error("Đợi Play All kết thúc và thoát crop trước khi chạy Case.");
     assertNoCropOverlay("chạy Case");
@@ -1103,6 +1131,7 @@ async function boot() {
         await playSequential(steps, async step => {
           currentStep = step;
           try {
+            executionGuard?.();
             const results = await runtime.test(step.id, step.version, undefined, batchId);
             if (results.some(result => result.status !== "VERIFIED")) allVerified = false;
             // Capture on failure before progress, cleanup or any further Browser operation.
@@ -1374,8 +1403,7 @@ async function boot() {
     return references;
   }
 
-  ipcMain.handle("creator:command", async (event, command: Command) => {
-    if (!trusted(event)) throw new Error("IPC sender không hợp lệ.");
+  async function handleCreatorCommand(event: Pick<Electron.IpcMainInvokeEvent, "sender" | "senderFrame">, command: Command) {
     if (!command || typeof command !== "object")
       throw new Error("Command không hợp lệ.");
     pointerTrace.record({
@@ -4022,6 +4050,10 @@ async function boot() {
       default:
         throw new Error("Command không hỗ trợ.");
     }
+  }
+  ipcMain.handle("creator:command", async (event, command: Command) => {
+    if (!trusted(event)) throw new Error("IPC sender không hợp lệ.");
+    return handleCreatorCommand(event, command);
   });
   // Browser shortcut does not transfer focus to the editor. TYPE_ONLY can therefore
   // prove keyboard behavior with the same current focus as manual browsing.

@@ -86,15 +86,7 @@ export type BrowserSession = {
 export type BrowserSessionsState = {
   browserSessions: BrowserSession[]; activeBrowserSessionId: string; sessionError?: string;
 };
-export type Action =
-  | "CLICK_TARGET"
-  | "CLICK_AND_TYPE"
-  | "UPLOAD_FILE"
-  | "QUICK_TAG"
-  | "TYPE_ONLY"
-  | "WAIT_VERIFY"
-  | "SCROLL"
-  | "SLEEP";
+export type Action = (typeof import("./authoring-actions.js").SUPPORTED_ACTIONS)[number];
 export type OcrSegment = {
   id: string;
   text: string;
@@ -757,6 +749,8 @@ export type Command =
       maxBytes?: number;
     };
 export const DRAFT_KEYS = [
+  "authoringClean",
+  "authoringRevision",
   "variableId",
   "state",
   "action",

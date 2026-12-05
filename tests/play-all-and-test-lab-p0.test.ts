@@ -164,9 +164,9 @@ test("runTestCase restores Creator browser visibility and viewport preflight bef
   // E20: Test Lab Run must not leave WebContentsView hidden after collector/layout hide.
   // prepareTestCaseRerun already restored visibility; runTestCase must match that contract.
   const source = await readFile(new URL("../src/main/main.ts", import.meta.url), "utf8");
-  const runIdx = source.indexOf("async function runTestCase(id: string)");
+  const runIdx = source.indexOf("async function runTestCase(");
   assert.ok(runIdx >= 0, "runTestCase must exist");
-  const runSlice = source.slice(runIdx, runIdx + 6500);
+  const runSlice = source.slice(runIdx, source.indexOf("async function promoteDemo(", runIdx));
   assert.match(runSlice, /restoreBrowserForCreatorWorkspace\(\)/);
   assert.match(runSlice, /browser\.setVisible\(true\)/);
   assert.match(runSlice, /prepareVisibleSurface\(\)/);
