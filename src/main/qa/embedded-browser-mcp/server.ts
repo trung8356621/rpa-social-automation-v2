@@ -27,7 +27,14 @@ export async function listenCreatorQaBridge(options: {
         security.assertFreshSession();
         if (req.headers.origin) { res.writeHead(403).end(); return; }
         if (req.method !== "POST") { res.writeHead(405,{Allow:"POST"}).end(); return; }
-        const body = await readJsonBody(req) as RpcRequest | undefined;
+        let body: RpcRequest | undefined;
+        try { body = await readJsonBody(req) as RpcRequest | undefined; }
+        catch {
+          await security.audit("authoring.parse_error");
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({jsonrpc:"2.0",id:null,error:{code:-32700,message:"Invalid or oversized JSON"}}));
+          return;
+        }
         const reply = await authoringRpc(options.authoring, security, body);
         if (reply === undefined) { res.writeHead(202).end(); return; }
         res.writeHead(200, { "content-type": "application/json" });

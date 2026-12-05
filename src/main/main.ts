@@ -561,6 +561,8 @@ async function boot() {
             publishDraft("state", state());
             publishDraft("authoringRevision", revision);
           }
+          if (command.type === "test")
+            window.webContents.send("creator:shortcut-result", result);
           return result;
         },
       },
