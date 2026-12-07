@@ -1695,13 +1695,16 @@ function Creator() {
     if (shell) window.creator.writeDraft("authoringClean", !anyDirty && seoOpsAuthenticated);
   }, [anyDirty, seoOpsAuthenticated]);
   useEffect(() => {
-    if (!shell || !authoringRevision || !state?.flow || dirtyRef.current) return;
-    const flowId = state.flow.id;
-    const current = tabsRef.current.find(tab => tab.id === activeTabId);
+    if (!shell || !authoringRevision || dirtyRef.current) return;
+    const snapshot = window.creator.readDraft("state", state).value as State | undefined;
+    if (!snapshot?.flow) return;
+    setState(snapshot);
     resetStepDraft();
+    const flowId = snapshot.flow.id;
+    const current = tabsRef.current.find(tab => tab.id === activeTabId);
     if (current?.flowId === flowId) return;
     const existing = tabsRef.current.find(tab => tab.kind === "creator" && tab.flowId === flowId);
-    const tab = existing ?? { id: crypto.randomUUID(), kind: "creator" as const, flowId, sessionId: state.activeBrowserSessionId };
+    const tab = existing ?? { id: crypto.randomUUID(), kind: "creator" as const, flowId, sessionId: snapshot.activeBrowserSessionId };
     if (!existing) updateTabs([...tabsRef.current, tab]);
     setActiveTabId(tab.id);
     void changeAppPage("creator").catch(error => setMessage(String(error)));
