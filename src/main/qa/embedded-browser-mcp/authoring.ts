@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
+import sharp from "sharp";
 import type { Command, Flow, Payload, Rect, State, Variable, VisualTarget } from "../../../shared/contracts.js";
 import { SUPPORTED_ACTIONS, TARGET_ACTIONS } from "../../../shared/authoring-actions.js";
 import { validatePayload } from "../../storage.js";
 import type { QaBridgeSecurity } from "./security.js";
+import { compactTrace, saveEvidencePng, type ObserveQuery } from "./observe.js";
+import type { CreatorEmbeddedBrowserMcpHost } from "./host.js";
 
 const str = { type: "string", minLength: 1 };
 const num = { type: "number" };
+const bool = { type: "boolean" };
 const obj = (properties: Record<string, unknown>, required = Object.keys(properties)) =>
   ({ type: "object", properties, required, additionalProperties: false });
 const rect = obj({ x: num, y: num, width: num, height: num });
@@ -18,14 +22,21 @@ const payload = obj({
 const variable = obj({id:str,key:str,type:{enum:["text","file","files","integer","number"]},description:str}, ["id","key","type"]);
 const revision = { flowId: str, revision: str };
 const tools = [
-  ["creator_context", "Read the current saved Script, its Steps, variables, and revision.", obj({})],
+  ["creator_context", "Read the current saved Script, its Steps, variables, revision, and compact browser state.", obj({})],
   ["creator_catalog", "Read the cached Site/Path/Action Tag relationships and local Scripts.", obj({})],
   ["creator_action_schema", "Read supported Action Types and authoring input schema.", obj({})],
+  ["creator_observe", "Return a compact control snapshot of the approved browser session. Does not click or return page HTML.", obj({})],
+  ["creator_find", "Find controls by role, name, text, and state from the current or named snapshot.", obj({role:str,name:str,text:str,enabled:bool,visible:bool,snapshotRevision:str}, [])],
+  ["creator_observe_diff", "Return only controls that changed since a snapshot revision.", obj({sinceRevision:str}, [])],
+  ["creator_wait_state", "Wait until the observed URL or a named control matches. Does not click.", obj({timeoutMs:num,urlIncludes:str,role:str,name:str,present:bool}, [])],
+  ["creator_observe_image", "Save a local evidence image. Return pixels only when includeImage is true.", obj({includeImage:bool,forceImage:bool,maxWidth:num,roi:rect}, [])],
+  ["creator_execution_trace", "Read the last native Step Test trace: match, dispatch, and outcome. Does not execute.", obj({stepId:str}, [])],
   ["creator_create_script", "Create a new Script only for a distinct reusable workflow.", obj({name:str,actionTagKey:str})],
   ["creator_update_script", "Update the current Script's Action Tag or Path inputs.", obj({...revision,actionTagKey:str,pathInputValues:{type:"object",additionalProperties:str}}, ["flowId","revision"])],
   ["creator_save_step", "Append a Step or save a new version of an existing Step in the current Script.", obj({...revision,stepId:str,name:str,payload,targetId:str}, ["flowId","revision","name","payload"])],
   ["creator_reorder_steps", "Reorder all Steps of the current Script.", obj({...revision,stepIds:{type:"array",items:str}})],
-  ["creator_capture_target", "Capture a visual ROI in the browser session approved when the Owner enabled the bridge.", obj({...revision,roi:rect})],
+  ["creator_capture_target", "Capture a visual ROI in the browser session approved when the Owner enabled the bridge. Returns the target id; include the crop image only when includeImage is true.", obj({...revision,roi:rect,includeImage:bool}, ["flowId","revision","roi"])],
+  ["creator_capture_element", "Capture the saved element bounds from a snapshot through the existing crop path. Does not click.", obj({...revision,snapshotRevision:str,elementId:str,includeImage:bool}, ["flowId","revision","snapshotRevision","elementId"])],
   ["creator_target_ocr", "Return OCR candidates for this bridge's captured target. Confirm OCR in Creator UI.", obj({...revision,targetId:str})],
   ["creator_set_variables", "Set the current Script's variable definitions. File inputs bind by variable id.", obj({...revision,variables:{type:"array",items:variable}})],
   ["creator_set_variable_values", "Set default text or numeric inputs; choose media for a file variable through the native Owner file picker.", obj({
@@ -60,6 +71,9 @@ const workflow = {
   hierarchy: ["Site", "Path", "Action Tag", "Script", "Step"],
   notes: [
     "Read creator_context before editing. Reuse its Script for the next logical Step.",
+    "Observe the page with creator_observe, creator_find, and creator_observe_diff before asking for an image. Request creator_observe_image only when vision is required.",
+    "Capture a control from snapshot bounds with creator_capture_element. The default capture result is a target id, not an image.",
+    "Observation is read-only. It does not click, type, or replace Step Test, visual matching, or owner confirmation.",
     "Create a Script only for a new reusable workflow and bind to an existing Action Tag. Set default values by variable ID; the Owner chooses media through the native picker.",
     "Capture visually from the active viewport in the browser session approved at bridge enable. OCR reads only bridge-captured crops.",
     "Authoring and saving Live drafts does not grant permission to execute a Step or Test Lab on Live. Browser input tools retain their separate allowlist.",
@@ -76,6 +90,7 @@ function check(value:unknown,schema:Schema,name:string):void {
   if (schema.enum && !schema.enum.includes(value)) throw Error(`INVALID_ARGUMENT: ${name}`);
   if (schema.type === "string" && (typeof value !== "string" || value.length < (schema.minLength ?? 0) || value.length > 20000)) throw Error(`INVALID_ARGUMENT: ${name}`);
   if (schema.type === "number" && (typeof value !== "number" || !Number.isFinite(value))) throw Error(`INVALID_ARGUMENT: ${name}`);
+  if (schema.type === "boolean" && typeof value !== "boolean") throw Error(`INVALID_ARGUMENT: ${name}`);
   if (schema.type === "array") {
     if (!Array.isArray(value) || value.length > 300) throw Error(`INVALID_ARGUMENT: ${name}`);
     for (const item of value) check(item,schema.items!,name);
@@ -101,11 +116,15 @@ export type CreatorAuthoringAdapter = {
   command(command:Command): Promise<unknown>;
   runCase(id:string, guard:()=>void): Promise<unknown>;
   registryEndpoint(): string;
+  host?: () => CreatorEmbeddedBrowserMcpHost | undefined;
+  evidenceDir?: () => string;
+  lastExecution?: () => unknown;
 };
 export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:QaBridgeSecurity) {
   const captureSessionId=adapter.state().activeBrowserSessionId;
   const targets=new Map<string,{target:VisualTarget;flowId:string;browserKey:string}>();
   let busy=false;
+  let lastObserveImage="";
   function active() {
     const state=adapter.state(), flow=state.flow;
     const steps=flow?.steps.map(ref=>state.steps.find(step=>step.id===ref.id&&step.version===ref.version)).filter(Boolean) ?? [];
@@ -116,6 +135,7 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
   function context() {
     const {state,flow,steps,revision}=active();
     return {page:state.appPage,script:flow?summary(flow):null,revision,
+      browser:{url:safePageUrl(state.url),zoom:state.zoom,bounds:state.browserBounds,visible:state.visible,focused:state.focused},
       steps:steps.map(s=>({id:s!.id,version:s!.version,name:s!.name,action:s!.payload.action,variableId:s!.payload.variableId,hasTarget:!!s!.payload.target}))};
   }
   const readFlow=(args:Record<string,unknown>)=>{
@@ -140,6 +160,57 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
     security.assertFreshSession();
     return requireLoopback(active().state.url);
   }
+  function safePageUrl(url: string) {
+    try { const parsed = new URL(url); return parsed.origin + parsed.pathname; }
+    catch { return ""; }
+  }
+  function requireHost() {
+    const host = adapter.host?.();
+    if (!host) throw Error("OBSERVE_UNAVAILABLE");
+    return host;
+  }
+  async function captureResult(targetId: string, roi: Rect, dataUrl: string, includeImage: boolean) {
+    const png = Buffer.from(dataUrl.split(",")[1] || "", "base64");
+    const evidence = png.length ? await saveEvidencePng(adapter.evidenceDir?.() || "", png, "target") : undefined;
+    return { targetId, roi, evidence, imageOmitted: !includeImage, ...(includeImage ? { image: dataUrl } : {}) };
+  }
+  async function observeCall(name: string, args: Record<string, unknown>) {
+    security.assertFreshSession();
+    if (name === "creator_execution_trace") {
+      const trace = adapter.lastExecution?.();
+      const rows = Array.isArray(trace) ? trace : [];
+      const stepId = typeof args.stepId === "string" ? args.stepId : undefined;
+      return { results: rows.filter((row) => !stepId || (row as { stepId?: string }).stepId === stepId).map((row) => compactTrace(row as Parameters<typeof compactTrace>[0])) };
+    }
+    const host = requireHost();
+    if (name === "creator_observe") return host.observe();
+    if (name === "creator_find") return host.find("creator-embedded", args as ObserveQuery, typeof args.snapshotRevision === "string" ? args.snapshotRevision : undefined);
+    if (name === "creator_observe_diff") return host.observeDiff("creator-embedded", typeof args.sinceRevision === "string" ? args.sinceRevision : undefined);
+    if (name === "creator_wait_state") return host.waitState("creator-embedded", args);
+    const capture = await adapter.command({ type: "capture" }) as { dataUrl: string; width: number; height: number; zoom: number; url: string };
+    let png = Buffer.from((capture.dataUrl || "").split(",")[1] || "", "base64");
+    if (args.roi) {
+      const roi = args.roi as Rect;
+      png = await sharp(png).extract({ left: roi.x, top: roi.y, width: roi.width, height: roi.height }).png().toBuffer();
+    }
+    const maxWidth = Math.min(Math.max(Number(args.maxWidth) || 640, 64), 1280);
+    const meta = await sharp(png).metadata();
+    if ((meta.width || 0) > maxWidth) png = await sharp(png).resize({ width: maxWidth }).png().toBuffer();
+    const evidence = await saveEvidencePng(adapter.evidenceDir?.() || "", png, "observe");
+    const reused = lastObserveImage === evidence.sha256;
+    lastObserveImage = evidence.sha256;
+    const include = args.includeImage === true && (args.forceImage === true || !reused);
+    return {
+      width: capture.width,
+      height: capture.height,
+      zoom: capture.zoom,
+      url: safePageUrl(capture.url),
+      evidence,
+      reused,
+      imageOmitted: !include,
+      ...(include ? { image: `data:image/png;base64,${png.toString("base64")}` } : {}),
+    };
+  }
   async function call(name:string,args:Record<string,unknown>) {
     security.assertFreshSession();
     const spec=tools.find(t=>t.name===name);
@@ -147,6 +218,8 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
     check(args,spec.inputSchema,"arguments");
     if (name==="creator_context") return context();
     if (name==="creator_action_schema") return actionResource;
+    if (["creator_observe","creator_find","creator_observe_diff","creator_wait_state","creator_observe_image","creator_execution_trace"].includes(name))
+      return observeCall(name, args);
     if (name==="creator_catalog") {
       const state=adapter.state();
       return {scripts:state.flows.map(summary),actionTags:(state.actionTags??[]).map(tag=>({
@@ -207,7 +280,23 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           const {dataUrl,...target}=result;
           if (targets.size>=24) targets.delete(targets.keys().next().value!);
           targets.set(result.asset,{target,flowId:flow.id,browserKey});
-          return {targetId:result.asset,roi:target.roi,image:dataUrl};
+          return captureResult(result.asset, target.roi, dataUrl, args.includeImage===true);
+        }
+        case "creator_capture_element": {
+          security.assertFreshSession();
+          adapter.assertWritable();
+          if (active().state.appPage!=="creator") throw Error("CREATOR_WORKSPACE_REQUIRED");
+          const host=adapter.host?.();
+          if (!host) throw Error("OBSERVE_UNAVAILABLE");
+          const browserKey=adapter.browserKey();
+          const image=await adapter.command({type:"capture"}) as {id:string;width:number;height:number};
+          if (browserKey!==adapter.browserKey()) throw Error("STALE_BROWSER");
+          const located=host.elementRoi(String(args.snapshotRevision), String(args.elementId), {width:image.width,height:image.height});
+          const result=await adapter.command({type:"crop",captureId:image.id,roi:located.roi}) as VisualTarget & {dataUrl:string};
+          const {dataUrl,...target}=result;
+          if (targets.size>=24) targets.delete(targets.keys().next().value!);
+          targets.set(result.asset,{target,flowId:flow.id,browserKey});
+          return {...await captureResult(result.asset, target.roi, dataUrl, args.includeImage===true), elementId:located.element.id, bounds:located.element.bounds};
         }
         case "creator_target_ocr":
           security.assertFreshSession();
@@ -278,8 +367,8 @@ export function createCreatorAuthoring(adapter:CreatorAuthoringAdapter,security:
           await confirmExecution(`${flow.name} · ${step.name} · ${step.payload.action} · ${url.origin}`);
           assertBrowser();
           if (browserKey!==adapter.browserKey()) throw Error("STALE_BROWSER");
-          const result=await adapter.command({type:"test",stepId:step.id,version:step.version}) as {ok:boolean;status?:string}[];
-          return {results:result.map(item=>({ok:item.ok,status:item.status}))};
+          const result=await adapter.command({type:"test",stepId:step.id,version:step.version}) as Array<Parameters<typeof compactTrace>[0] & {ok:boolean;status?:string}>;
+          return {results:result.map(item=>compactTrace(item))};
         }
         case "creator_test_lab": {
           const cases=(current!.state.testLab?.cases??[]).filter(item=>item.flowId===flow.id);

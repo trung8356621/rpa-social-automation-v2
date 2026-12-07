@@ -529,6 +529,7 @@ async function boot() {
   };
   let qaBrowserMcp: Awaited<ReturnType<typeof startCreatorEmbeddedBrowserMcp>> | null = null;
   let qaBridgeStartup: ReturnType<typeof startCreatorEmbeddedBrowserMcp> | undefined;
+  let lastAuthoringExecution: unknown[] = [];
   let qaBridgeTransition = false;
   async function enableQaBridge(runtimeOptIn: boolean) {
     qaBridgeStartup = startCreatorEmbeddedBrowserMcp({
@@ -540,6 +541,9 @@ async function boot() {
       runtimeOptIn,
       authoring: {
         state: () => state(),
+        host: () => qaBrowserMcp?.host,
+        evidenceDir: () => path.join(dataPath, "qa-embedded-browser-mcp", "evidence"),
+        lastExecution: () => lastAuthoringExecution,
         browserKey: () => JSON.stringify([activeSessionId, browser.view.webContents.id, browser.view.webContents.getURL()]),
         assertWritable: () => {
           isIdle();
@@ -561,8 +565,16 @@ async function boot() {
             publishDraft("state", state());
             publishDraft("authoringRevision", revision);
           }
-          if (command.type === "test")
+          if (command.type === "test") {
             window.webContents.send("creator:shortcut-result", result);
+            lastAuthoringExecution = (Array.isArray(result) ? result : []).map((item) => {
+              const row = item as Record<string, unknown>;
+              return {
+                id: row.id, ok: row.ok, status: row.status, action: row.action, message: row.message,
+                stepId: row.stepId, version: row.version, clickSent: row.clickSent, match: row.match, resolution: row.resolution,
+              };
+            });
+          }
           return result;
         },
       },

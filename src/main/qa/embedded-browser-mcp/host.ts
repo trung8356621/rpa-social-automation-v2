@@ -1,6 +1,19 @@
 import { randomUUID } from "node:crypto";
+import path from "node:path";
+import sharp from "sharp";
 import type { BrowserCore } from "../../browser-core.js";
 import type { QaBridgeSecurity } from "./security.js";
+import {
+  OBSERVE_SCRIPT,
+  boundsToRoi,
+  compactSnapshot,
+  diffSnapshots,
+  findElements,
+  saveEvidencePng,
+  type CompactSnapshot,
+  type ObserveQuery,
+  type RawObservation,
+} from "./observe.js";
 
 const BROWSER_ID = "creator-embedded";
 
@@ -37,6 +50,9 @@ export type CreatorQaTabApi = {
 export class CreatorEmbeddedBrowserMcpHost {
   private generation = 1;
   private webContentsId = 0;
+  private lastSnapshot?: CompactSnapshot;
+  private snapshots = new Map<string, CompactSnapshot>();
+  private lastImage?: { revision: string; sha256: string; path: string; bytes: number };
 
   constructor(
     private readonly browser: BrowserCore,
@@ -44,6 +60,7 @@ export class CreatorEmbeddedBrowserMcpHost {
     private readonly getPartition: () => string,
     private readonly getSessionLabel: () => string,
     private readonly tabApi: CreatorQaTabApi,
+    private readonly evidenceDir = path.join(process.cwd(), ".local", "qa-observe"),
   ) {
     this.bindCurrentView();
   }
@@ -111,7 +128,111 @@ export class CreatorEmbeddedBrowserMcpHost {
     };
   }
 
-  async screenshot(browserId = BROWSER_ID, generation?: number, includeShellCompare = false) {
+  async observe(browserId = BROWSER_ID, generation?: number) {
+    this.assertBrowser(browserId, generation);
+    const wc = this.requireLive();
+    const raw = await this.readPage(wc);
+    const snapshot = compactSnapshot(raw, wc.getZoomFactor());
+    this.lastSnapshot = snapshot;
+    this.snapshots.set(snapshot.snapshotRevision, snapshot);
+    if (this.snapshots.size > 8) this.snapshots.delete(this.snapshots.keys().next().value!);
+    await this.security.audit("browser_observe", {
+      browserId,
+      snapshotRevision: snapshot.snapshotRevision,
+      elementCount: snapshot.elementCount,
+      url: snapshot.url,
+      generation: this.generation,
+    });
+    return {
+      ...snapshot,
+      generation: this.generation,
+      webContentsId: this.webContentsId,
+      bounds: { ...this.browser.bounds },
+      visible: this.browser.visible,
+      focused: wc.isFocused(),
+      inputFocus: this.browser.inputFocus(),
+    };
+  }
+
+  async find(browserId: string, query: ObserveQuery, snapshotRevision?: string, generation?: number) {
+    const snapshot = await this.requireSnapshot(browserId, snapshotRevision, generation);
+    return findElements(snapshot, query);
+  }
+
+  async observeDiff(browserId: string, sinceRevision?: string, generation?: number) {
+    const current = compactSnapshot(await this.readPage(this.requireObserved(browserId, generation)), this.requireLive().getZoomFactor());
+    const previous = sinceRevision ? this.snapshots.get(sinceRevision) : this.lastSnapshot;
+    if (sinceRevision && !previous) throw Object.assign(new Error("STALE_SNAPSHOT"), { code: "STALE_SNAPSHOT" });
+    this.lastSnapshot = current;
+    this.snapshots.set(current.snapshotRevision, current);
+    return diffSnapshots(previous, current);
+  }
+
+  async waitState(
+    browserId: string,
+    condition: { timeoutMs?: number; urlIncludes?: string; role?: string; name?: string; present?: boolean },
+    generation?: number,
+  ) {
+    this.assertBrowser(browserId, generation);
+    const timeoutMs = Math.min(Math.max(Number(condition.timeoutMs) || 3000, 250), 8000);
+    const started = Date.now();
+    let last = await this.observe(browserId, this.generation);
+    while (Date.now() - started < timeoutMs) {
+      if (this.stateMatches(last, condition)) {
+        await this.security.audit("browser_wait_state", { browserId, matched: true, waitedMs: Date.now() - started });
+        return { matched: true, waitedMs: Date.now() - started, snapshot: last };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      last = await this.observe(browserId, this.generation);
+    }
+    await this.security.audit("browser_wait_state", { browserId, matched: false, waitedMs: Date.now() - started });
+    return { matched: false, waitedMs: Date.now() - started, snapshot: last };
+  }
+
+  elementRoi(snapshotRevision: string, elementId: string, capture: { width: number; height: number }) {
+    const snapshot = this.snapshots.get(snapshotRevision) || (this.lastSnapshot?.snapshotRevision === snapshotRevision ? this.lastSnapshot : undefined);
+    if (!snapshot) throw Object.assign(new Error("STALE_SNAPSHOT"), { code: "STALE_SNAPSHOT" });
+    const element = snapshot.elements.find((item) => item.id === elementId);
+    if (!element) throw Object.assign(new Error("UNKNOWN_ELEMENT"), { code: "UNKNOWN_ELEMENT" });
+    return { element, roi: boundsToRoi(element.bounds, snapshot.viewport, capture) };
+  }
+
+  async evidenceImage(
+    browserId: string,
+    options: { includeImage?: boolean; forceImage?: boolean; roi?: { x: number; y: number; width: number; height: number }; maxWidth?: number } = {},
+    generation?: number,
+  ) {
+    const shot = await this.screenshot(browserId, generation, false, true);
+    const source = Buffer.from(String(shot.pngBase64), "base64");
+    let image = sharp(source);
+    if (options.roi) {
+      image = image.extract({ left: options.roi.x, top: options.roi.y, width: options.roi.width, height: options.roi.height });
+    }
+    const maxWidth = Math.min(Math.max(Number(options.maxWidth) || 640, 64), 1280);
+    const meta = await image.metadata();
+    if ((meta.width || 0) > maxWidth) image = image.resize({ width: maxWidth });
+    const png = await image.png().toBuffer();
+    const saved = await saveEvidencePng(this.evidenceDir, png, "browser");
+    const unchanged = this.lastImage?.sha256 === saved.sha256;
+    this.lastImage = { revision: this.lastSnapshot?.snapshotRevision || "", ...saved };
+    const include = options.includeImage === true && (options.forceImage === true || !unchanged);
+    await this.security.audit("browser_evidence_image", { browserId, bytes: saved.bytes, included: include, reused: unchanged });
+    return {
+      id: shot.id,
+      width: shot.width,
+      height: shot.height,
+      zoom: shot.zoom,
+      url: shot.url,
+      bytes: saved.bytes,
+      sha256: saved.sha256,
+      evidencePath: saved.path,
+      reused: unchanged,
+      imageOmitted: !include,
+      ...(include ? { pngBase64: png.toString("base64"), mimeType: "image/png" } : {}),
+    };
+  }
+
+  async screenshot(browserId = BROWSER_ID, generation?: number, includeShellCompare = false, includeImage = false) {
     this.assertBrowser(browserId, generation);
     const wc = this.requireLive();
     this.security.assertUrlAllowed(wc.getURL());
@@ -178,6 +299,7 @@ export class CreatorEmbeddedBrowserMcpHost {
       });
     }
 
+    const saved = await saveEvidencePng(this.evidenceDir, buffer, "browser");
     const result: Record<string, unknown> = {
       id: meta.id,
       browserId: BROWSER_ID,
@@ -189,8 +311,10 @@ export class CreatorEmbeddedBrowserMcpHost {
       zoom: meta.zoom,
       url: meta.url,
       mimeType: "image/png",
-      pngBase64: buffer.toString("base64"),
       bytes: buffer.length,
+      sha256: saved.sha256,
+      evidencePath: saved.path,
+      ...(includeImage ? { pngBase64: buffer.toString("base64") } : { imageOmitted: true }),
       backend: meta.backend,
       timestamp: meta.timestamp,
       bounds: { ...this.browser.bounds },
@@ -201,7 +325,7 @@ export class CreatorEmbeddedBrowserMcpHost {
       result.shellCompare = {
         target: "shell",
         bytes: shellPng.length,
-        pngBase64: shellPng.toString("base64"),
+        ...(includeImage ? { pngBase64: shellPng.toString("base64") } : { imageOmitted: true }),
       };
     }
     await this.security.audit("browser_screenshot", {
@@ -437,6 +561,37 @@ export class CreatorEmbeddedBrowserMcpHost {
       browserId: BROWSER_ID,
       partition: this.getPartition(),
     };
+  }
+
+  private requireObserved(browserId: string, generation?: number) {
+    this.assertBrowser(browserId, generation);
+    return this.requireLive();
+  }
+
+  private async requireSnapshot(browserId: string, snapshotRevision: string | undefined, generation?: number) {
+    this.assertBrowser(browserId, generation);
+    if (!snapshotRevision) return (await this.observe(browserId, this.generation)) as CompactSnapshot;
+    const cached = this.snapshots.get(snapshotRevision);
+    if (!cached) throw Object.assign(new Error("STALE_SNAPSHOT"), { code: "STALE_SNAPSHOT" });
+    return cached;
+  }
+
+  private stateMatches(
+    snapshot: CompactSnapshot,
+    condition: { urlIncludes?: string; role?: string; name?: string; present?: boolean },
+  ) {
+    if (condition.urlIncludes && !snapshot.url.includes(condition.urlIncludes)) return false;
+    if (!condition.name && !condition.role) return true;
+    const found = findElements(snapshot, { role: condition.role, name: condition.name, visible: true }).matchCount > 0;
+    return condition.present === false ? !found : found;
+  }
+
+  private async readPage(wc: ReturnType<CreatorEmbeddedBrowserMcpHost["requireLive"]>): Promise<RawObservation> {
+    try {
+      return await wc.executeJavaScriptInIsolatedWorld(1004, [{ code: OBSERVE_SCRIPT }]) as RawObservation;
+    } catch {
+      return await wc.executeJavaScript(OBSERVE_SCRIPT, true) as RawObservation;
+    }
   }
 
   private assertBrowser(browserId: string, generation?: number) {

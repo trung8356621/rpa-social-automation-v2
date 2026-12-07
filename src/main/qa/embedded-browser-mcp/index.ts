@@ -64,6 +64,7 @@ export async function startCreatorEmbeddedBrowserMcp(options: {
     options.getPartition,
     options.getSessionLabel,
     options.tabApi,
+    path.join(options.runtimeDir, "evidence"),
   );
   const authoring = options.runtimeOptIn && options.authoring ? createCreatorAuthoring(options.authoring, security) : undefined;
   const listener = await listenCreatorQaBridge({ host, security, port, authoring });

@@ -188,7 +188,22 @@ async function dispatchQaCall(
     case "browser_get_state":
       return host.getState(browserId, generation);
     case "browser_screenshot":
-      return await host.screenshot(browserId, generation, args.includeShellCompare === true);
+      return await host.screenshot(browserId, generation, args.includeShellCompare === true, args.includeImage === true);
+    case "browser_observe":
+      return await host.observe(browserId, generation);
+    case "browser_find":
+      return await host.find(browserId, args, args.snapshotRevision != null ? String(args.snapshotRevision) : undefined, generation);
+    case "browser_observe_diff":
+      return await host.observeDiff(browserId, args.sinceRevision != null ? String(args.sinceRevision) : undefined, generation);
+    case "browser_wait_state":
+      return await host.waitState(browserId, args, generation);
+    case "browser_evidence_image":
+      return await host.evidenceImage(browserId, {
+        includeImage: args.includeImage === true,
+        forceImage: args.forceImage === true,
+        roi: args.roi && typeof args.roi === "object" ? args.roi as { x: number; y: number; width: number; height: number } : undefined,
+        maxWidth: args.maxWidth != null ? Number(args.maxWidth) : undefined,
+      }, generation);
     case "browser_click":
       return await host.click(
         browserId,
