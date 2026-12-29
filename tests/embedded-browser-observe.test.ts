@@ -40,9 +40,10 @@ test("compact snapshot drops query strings and caps names", () => {
       ...raw.elements,
       { role: "button", name: "cindy.freeland.92’s profile picture", enabled: true, focused: false, visible: true, bounds: { x: 10, y: 10, width: 20, height: 20 } },
       { role: "link", name: "17 minutes ago", enabled: true, focused: false, visible: true, bounds: { x: 40, y: 10, width: 40, height: 16 } },
+      { role: "link", name: "2 weeks ago", enabled: true, focused: false, visible: true, bounds: { x: 80, y: 10, width: 40, height: 16 } },
     ],
   }, 1);
-  assert.equal(filtered.elements.some((item) => /profile picture|minutes ago/.test(item.name)), false);
+  assert.equal(filtered.elements.some((item) => /profile picture|minutes ago|weeks ago/.test(item.name)), false);
 });
 
 test("find filters by role, name, and enabled state", () => {
@@ -89,6 +90,8 @@ test("execution trace keeps match and dispatch without screenshots", () => {
     message: "sent",
   });
   assert.equal(trace.matched, true);
+  assert.equal(trace.dispatched, true);
+  assert.equal(trace.verified, false);
   assert.equal(trace.clickSent, true);
   assert.equal(trace.match?.x, 32);
   assert.equal("before" in trace, false);

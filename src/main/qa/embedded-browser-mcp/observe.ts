@@ -122,7 +122,7 @@ function clip(value: unknown, max: number) {
 function publicName(value: unknown) {
   const name = clip(value, MAX_NAME);
   if (!name) return "";
-  if (/profile picture|minutes? ago|hours? ago|photo by|’s profile|^Follow$|search posts from/i.test(name)) return "";
+  if (/profile picture|minutes? ago|hours? ago|days? ago|weeks? ago|years? ago|photo by|’s profile|^Follow$|search posts from/i.test(name)) return "";
   return name;
 }
 
@@ -262,7 +262,9 @@ export function compactTrace(result: {
     stepId: result.stepId,
     version: result.version,
     matched: Boolean(result.match),
+    dispatched: result.clickSent === true || result.status === "ACTION_SENT" || result.status === "VERIFIED",
     clickSent: result.clickSent === true,
+    verified: result.status === "VERIFIED",
     match: result.match
       ? { method: result.match.method, score: result.match.score, x: result.match.x, y: result.match.y }
       : undefined,

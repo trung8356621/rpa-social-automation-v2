@@ -530,6 +530,19 @@ async function boot() {
   let qaBrowserMcp: Awaited<ReturnType<typeof startCreatorEmbeddedBrowserMcp>> | null = null;
   let qaBridgeStartup: ReturnType<typeof startCreatorEmbeddedBrowserMcp> | undefined;
   let lastAuthoringExecution: unknown[] = [];
+  const rememberExecution = (result: unknown) => {
+    const rows = Array.isArray(result) ? result : result ? [result] : [];
+    const compact = rows.map((item) => {
+      const row = item as Record<string, unknown>;
+      return {
+        id: row.id, ok: row.ok, status: row.status, action: row.action, message: row.message,
+        stepId: row.stepId, version: row.version, clickSent: row.clickSent, match: row.match, resolution: row.resolution,
+      };
+    });
+    lastAuthoringExecution = uiPlayAllRunId
+      ? [...lastAuthoringExecution, ...compact].slice(-40)
+      : compact;
+  };
   let qaBridgeTransition = false;
   async function enableQaBridge(runtimeOptIn: boolean) {
     qaBridgeStartup = startCreatorEmbeddedBrowserMcp({
@@ -567,13 +580,7 @@ async function boot() {
           }
           if (command.type === "test") {
             window.webContents.send("creator:shortcut-result", result);
-            lastAuthoringExecution = (Array.isArray(result) ? result : []).map((item) => {
-              const row = item as Record<string, unknown>;
-              return {
-                id: row.id, ok: row.ok, status: row.status, action: row.action, message: row.message,
-                stepId: row.stepId, version: row.version, clickSent: row.clickSent, match: row.match, resolution: row.resolution,
-              };
-            });
+            rememberExecution(result);
           }
           return result;
         },
@@ -1150,6 +1157,7 @@ async function boot() {
             if (results.some(result => result.status !== "VERIFIED")) allVerified = false;
             // Capture on failure before progress, cleanup or any further Browser operation.
             if (results.some(result => !result.ok)) await screenshot();
+            rememberExecution(results);
             window.webContents.send("creator:shortcut-result", results);
             return results;
           } catch (error) { await screenshot(); throw error; }
@@ -2428,6 +2436,7 @@ async function boot() {
         return;
       }
       case "startPlayAllLog": {
+        lastAuthoringExecution = [];
         // Global prerequisites only — Step validation is per-Step inside Runtime.test.
         isIdle();
         const flow = store.flow();
@@ -2486,11 +2495,14 @@ async function boot() {
           }
         }
         return;
-      case "test":
+      case "test": {
         isIdle();
-        return uiPlayAllRunId
+        const result = await (uiPlayAllRunId
           ? runtime.test(command.stepId, command.version, command.overrideId, command.batchRunId)
-          : withCanonicalViewport(() => runtime.test(command.stepId, command.version, command.overrideId, command.batchRunId));
+          : withCanonicalViewport(() => runtime.test(command.stepId, command.version, command.overrideId, command.batchRunId)));
+        rememberExecution(result);
+        return result;
+      }
       case "testPair":
         isIdle();
         return withCanonicalViewport(() => runtime.testPair(command.firstId, command.secondId, command.delayMs));
@@ -4109,9 +4121,10 @@ async function boot() {
             if (runningStudio || runningTestCaseId || switchingWorkspace || switchingSession || uiPlayAllRunId || test !== armedTest || wc !== browser.view.webContents || overlays.page !== "creator") return;
             void withCanonicalViewport(() => runtime
               .test(test.stepId, test.version, test.overrideId))
-              .then((result) =>
-                window.webContents.send("creator:shortcut-result", result),
-              )
+              .then((result) => {
+                rememberExecution(result);
+                window.webContents.send("creator:shortcut-result", result);
+              })
               .catch((e) => {
                 logMainError(runDir, "shortcut-test", e, { stepId: test.stepId, version: test.version });
                 window.webContents.send("creator:shortcut-result", {

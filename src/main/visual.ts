@@ -139,8 +139,12 @@ export async function matchTemplate(
   const denominator = samples.length*3*255;
   // Include all scores relevant to the existing ambiguity check, not just matches.
   const maxDiff = (1-0.94)*denominator;
-  const deadline = performance.now()+2000;
-  const viewportCandidates: { score: number; x: number; y: number }[] = [];
+  const deadline = performance.now()+20000;
+  // Keep one peak per separated match. Storing every pixel above 0.94 fills the
+  // candidate cap on dark pages before the viewport scan can prove uniqueness.
+  const separationX = Math.max(8, tw * 0.65);
+  const separationY = Math.max(8, th * 0.65);
+  const peaks: { score: number; x: number; y: number }[] = [];
   let positions = 0;
   let reason = "NOT_FOUND";
   let complete = true;
@@ -162,14 +166,19 @@ export async function matchTemplate(
       if (diff > maxDiff) continue;
       const candidate = { score: 1-diff/denominator, x, y };
       if (candidate.score > best.score) best = candidate;
-      viewportCandidates.push(candidate);
-      if (viewportCandidates.length > 8192) {
-        complete = false; reason = "IMAGE_SEARCH_CANDIDATE_LIMIT"; break scan;
+      const host = peaks.find((peak) => Math.abs(peak.x - x) <= separationX && Math.abs(peak.y - y) <= separationY);
+      if (host) {
+        if (candidate.score > host.score) Object.assign(host, candidate);
+      } else {
+        peaks.push(candidate);
+        if (peaks.length > 4096) {
+          complete = false; reason = "IMAGE_SEARCH_CANDIDATE_LIMIT"; break scan;
+        }
       }
     }
   }
-  secondScore = viewportCandidates.reduce((second,item) =>
-    Math.abs(item.x-best.x) > Math.max(8,tw*0.65) || Math.abs(item.y-best.y) > Math.max(8,th*0.65)
+  secondScore = peaks.reduce((second,item) =>
+    Math.abs(item.x-best.x) > separationX || Math.abs(item.y-best.y) > separationY
       ? Math.max(second,item.score) : second, -1);
   const viewportAmbiguous = secondScore >= 0.96 || (secondScore >= 0.94 && best.score-secondScore < 0.015);
   const result = { ...best, ambiguous: viewportAmbiguous, x: best.x+tw/2, y: best.y+th/2 };
